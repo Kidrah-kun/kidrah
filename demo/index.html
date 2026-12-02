@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sample application · Kidrah</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #eaf4f0; color: #123c36; font: 16px/1.5 system-ui, sans-serif; }
+  main { width: min(36rem, calc(100% - 2rem)); margin: 4rem auto; }
+  h1 { font-size: clamp(1.8rem, 5vw, 2.6rem); line-height: 1.1; margin: 0; }
+  p { color: #325850; }
+  form { background: #fff; border: 1px solid #c4dfd5; border-radius: 18px; padding: 1.6rem; }
+  label { display: grid; gap: 0.3rem; margin: 0 0 1rem; font-weight: 600; }
+  [hidden] { display: none !important; }
+  input, select { font: inherit; color: inherit; padding: 0.55rem 0.7rem; width: 100%; border: 1px solid #819e95; border-radius: 8px; background: #fbfdfc; }
+  button { border: 0; border-radius: 9px; color: white; background: #126459; padding: .65rem 1rem; font: inherit; font-weight: 600; cursor: pointer; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Workshop application</h1>
+  <p>A sample form with a field that appears after you choose a country.</p>
+  <form>
+    <label>Applicant name <input id="name" required></label>
+    <label>Best email for contact <input id="email" type="email" autocomplete="email" required></label>
+    <label>Country of residence
+      <select id="country" required><option value="">Choose a country</option><option value="IN">India</option><option value="CA">Canada</option></select>
+    </label>
+    <label id="city-field" hidden>Town or city <input id="city" required></label>
+    <label>Earliest start date <input id="start" type="date" required></label>
+    <button type="submit">Submit application</button>
+    <output id="result" role="status"></output>
+  </form>
+</main>
+<script>
+  const country = document.querySelector('#country');
+  const cityField = document.querySelector('#city-field');
+  const city = document.querySelector('#city');
+  function updateCity() {
+    cityField.hidden = !country.value;
+    city.disabled = cityField.hidden;
+  }
+  country.addEventListener('change', updateCity);
+  updateCity();
+  document.querySelector('form').addEventListener('submit', event => {
+    event.preventDefault();
+    document.querySelector('#result').textContent = ' Sample form submitted.';
+  });
+</script>
+</body>
+</html>

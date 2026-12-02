@@ -1,0 +1,21 @@
+.build/
+/Kidrah.app
+node_modules/
+__pycache__/
+
+# Local data, credentials, and exported diagnostics
+*.local.json
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.mobileprovision
+*.log
+*.xcuserstate
+xcuserdata/
+.DS_Store
+.codex/
+.agents/

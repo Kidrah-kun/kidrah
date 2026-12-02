@@ -1,0 +1,12 @@
+{
+  "fullName": ["full name", "applicant name", "your complete name", "legal name", "name as shown on records", "name of participant", "contact name", "name and surname"],
+  "firstName": ["first name", "given name", "forename", "personal name", "given names"],
+  "lastName": ["last name", "family name", "surname", "family names", "legal surname"],
+  "email": ["email", "email address", "contact email", "email for correspondence", "where should we email you", "preferred e-mail"],
+  "phone": ["phone number", "mobile telephone", "contact number", "cell phone", "telephone number", "mobile number"],
+  "country": ["country", "country of residence", "where do you live", "country you live in", "current country", "country or territory"],
+  "city": ["city", "current city", "city of residence", "town or city", "municipality", "home town"],
+  "startDate": ["available start date", "earliest start date", "when can you start", "date available to begin", "preferred starting date", "first day available"],
+  "portfolio": ["portfolio", "portfolio url", "personal website", "website address", "link to your work", "portfolio website"],
+  "unknown": ["password", "security code", "credit card number", "visa status", "postal code", "street address", "expected salary", "gender", "pronouns", "date of birth", "username", "nationality", "employer name", "emergency contact", "confirm deletion", "education", "country of citizenship", "country code", "terms and conditions"]
+}

@@ -1,0 +1,24 @@
+{
+  "name": "kidrah",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "train": "node scripts/train.mjs",
+    "eval": "node scripts/evaluate.mjs && node scripts/evaluate-intent.mjs",
+    "build": "bash scripts/build.sh",
+    "app:install": "bash scripts/install-app.sh",
+    "chrome:stage": "bash scripts/stage-chrome.sh",
+    "start": "node scripts/start.mjs",
+    "model:pull": "node scripts/pull-model.mjs",
+    "model:chat": "node scripts/pull-model.mjs qwen3:4b-instruct",
+    "test:live": "bash scripts/test-live.sh",
+    "test:mac": "bash scripts/test-mac.sh",
+    "voices:install": "bash scripts/install-voices.sh",
+    "voices:natural": "bash scripts/install-natural-voices.sh",
+    "speech:install": "bash scripts/install-speech.sh",
+    "model:vision": "node scripts/pull-model.mjs qwen3-vl:2b"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

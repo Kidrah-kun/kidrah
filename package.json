@@ -16,6 +16,7 @@
     "voices:install": "bash scripts/install-voices.sh",
     "voices:natural": "bash scripts/install-natural-voices.sh",
     "speech:install": "bash scripts/install-speech.sh",
+    "speech:parakeet": "bash scripts/install-parakeet.sh",
     "model:vision": "node scripts/pull-model.mjs qwen3-vl:2b"
   },
   "engines": {

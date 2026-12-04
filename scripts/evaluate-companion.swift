@@ -1,12 +1,20 @@
 import AppKit
-import SwiftUI
 import Metal
 import SceneKit
+import SwiftUI
 
 @main
 enum CompanionEvaluation {
     @MainActor
     static func main() throws {
+        for question in ["Who is your parent?", "Who's your father?", "Could you tell me who your dad is?",
+                         "Who created you?", "What’s your father’s name?"] {
+            precondition(KidrahIdentity.reply(to: question) == "My parent is Hardik Hathwal.")
+        }
+        precondition(KidrahIdentity.reply(to: "Who is my father?") == nil)
+        precondition(KidrahIdentity.reply(to: "Write a story about your father") == nil)
+        print("PASS Kidrah answers parent and father questions locally.")
+
         let idle = RunState(stage: "idle", message: "Ready")
         let queued = RunState(stage: "queued", message: "Fill form")
         let missingDate = Suggestion(label: "Availability", status: "missing", value: nil)
@@ -65,8 +73,6 @@ enum CompanionEvaluation {
             ("Lets sleep.", .nap), ("Sleep time", .nap), ("Sleep", .nap), ("It’s time to go to bed.", .nap),
             ("Could you make some bubbles for me, please?", .bubbles),
             ("This flower is for you.", .flower), ("Show me your moves!", .dance), ("Boop!", .boop),
-            ("Chai peete hain", .tea), ("ब्रेक टाइम।", .tea), ("Chalo sote hain", .nap), ("सो जाओ।", .nap),
-            ("नाचो!", .dance)
         ]
         for (phrase, action) in playAliases {
             precondition(KidrahPlay.parse(phrase) == action, "Missed play command: \(phrase)")
@@ -75,13 +81,17 @@ enum CompanionEvaluation {
                        "Coffee break timer for 5 minutes", "Don't dance", "What's my break time?"] {
             precondition(KidrahPlay.parse(phrase) == nil, "Unexpected play command: \(phrase)")
         }
-        print("PASS play commands, casual phrases, Hindi and Hinglish phrases, and unrelated chat.")
-        let romanReply = romanizedHindi("Hey, आप क्या कर रहे हो?")
-        precondition(romanReply.hasPrefix("Hey, ") && romanReply.hasSuffix("?"))
-        precondition(romanReply.range(of: #"\p{Script=Devanagari}"#, options: .regularExpression) == nil)
-        precondition(romanizedHindi("Aap kya kar rahe ho?") == "Aap kya kar rahe ho?")
-        print("PASS Roman Hindi display fallback and intact Latin text.")
+        print("PASS English play commands, casual phrases, and unrelated chat.")
 
+        try verifyRig()
+        if CommandLine.arguments.contains("--motion-preview") {
+            try writeMotionFrames()
+            return
+        }
+        if CommandLine.arguments.contains("--avatar-preview") {
+            try writeAvatarPreview()
+            return
+        }
         guard !CommandLine.arguments.contains("--logic-only") else { return }
         let textFixture = ImageRenderer(content: Text("Upload complete")
             .font(.system(size: 48, weight: .semibold))
@@ -93,53 +103,114 @@ enum CompanionEvaluation {
         precondition(cueFromImage == .success)
         print("PASS local OCR recognized a visible completion message.")
 
-        guard let device = MTLCreateSystemDefaultDevice() else {
-            throw CocoaError(.featureUnsupported)
-        }
+        try writeAvatarPreview()
+    }
+
+    @MainActor
+    private static func verifyRig() throws {
         let rig = KidrahRig()
-        let offscreen = SCNRenderer(device: device, options: nil)
-        offscreen.scene = rig.scene
-        offscreen.pointOfView = rig.camera
-        let looks: [(String, KidrahFace, KidrahPose, CGPoint)] = [
-            ("Standing", .ready, .standing, .zero),
-            ("Perched", .listening, .perching, CGPoint(x: 0.8, y: 0.1)),
-            ("Held", .delighted, .carried, CGPoint(x: -0.45, y: 0.5)),
-            ("Speaking", .speaking, .standing, .zero),
-            ("Sitting", .happy, .sitting, .zero),
-            ("Error", .concerned, .standing, .zero),
-            ("Asleep", .sleepy, .sleeping, .zero),
-            ("Grooving", .grooving, .sitting, .zero),
-            ("Tea break", .sipping, .sitting, .zero),
-            ("Bubbles", .bubbles, .standing, .zero),
-            ("Flower", .bashful, .standing, .zero),
-            ("Boop", .wink, .standing, .zero),
-        ]
-        let previews = looks.map { label, face, pose, gaze in
-            rig.update(face: face, pose: pose, gaze: gaze, micOn: face == .listening, time: 0.24,
-                       animated: false, musicPlaying: face == .grooving)
-            return (label, offscreen.snapshot(atTime: 0.6, with: CGSize(width: 284, height: 300), antialiasingMode: .multisampling4X))
+        func node(_ name: String) throws -> SCNNode {
+            guard let node = rig.scene.rootNode.childNode(withName: name, recursively: true) else {
+                throw CocoaError(.coderInvalidValue)
+            }
+            return node
         }
-        let gallery = LazyVGrid(columns: Array(repeating: GridItem(.fixed(142), spacing: 5), count: 6), spacing: 12) {
-            ForEach(Array(previews.enumerated()), id: \.offset) { _, preview in
-                VStack(spacing: 6) {
-                    Image(nsImage: preview.1)
-                        .resizable()
-                        .frame(width: 142, height: 150)
-                    Text(preview.0)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.white)
+        let mug = try node("Coffee mug")
+        let elbow = try node("Right elbow")
+        rig.update(face: .sipping, pose: .sitting, time: 0)
+        let start = mug.position.y
+        let elbowStart = elbow.simdWorldOrientation
+        rig.update(face: .sipping, pose: .sitting, time: 1.14)
+        precondition(!mug.isHidden && mug.position.y > start + 0.5)
+        precondition(elbow.simdWorldOrientation.vector != elbowStart.vector)
+        rig.update(face: .sipping, pose: .sitting, time: 2.9)
+        precondition(abs(mug.position.y - start) < 0.01)
+        rig.update(face: .sipping, pose: .sitting, time: 1.14, animated: false)
+        precondition(abs(mug.position.y - start) < 0.01)
+        let left = try node("Left foot")
+        let right = try node("Right foot")
+        rig.update(face: .ready, pose: .walking, time: 0.10)
+        precondition(left.position.y > right.position.y)
+        rig.update(face: .ready, pose: .walking, time: 0.29)
+        precondition(right.position.y > left.position.y)
+        let horns = try node("Devil horns")
+        let headphones = try node("Headphones")
+        let bed = try node("Bed")
+        rig.update(face: .ready, pose: .standing, time: 0, unhinged: true)
+        precondition(!horns.isHidden && mug.isHidden)
+        rig.update(face: .grooving, pose: .standing, time: 0.6, musicPlaying: true)
+        precondition(!headphones.isHidden && horns.isHidden)
+        rig.update(face: .sleepy, pose: .sleeping, time: 1.5)
+        precondition(!bed.isHidden && headphones.isHidden)
+        print("PASS articulated coffee mug and elbow motion, alternating footsteps, Reduce Motion, naps and costumes.")
+    }
+
+    @MainActor
+    private static func writeMotionFrames() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw CocoaError(.featureUnsupported) }
+        let rig = KidrahRig()
+        let renderer = SCNRenderer(device: device, options: nil)
+        renderer.scene = rig.scene
+        renderer.pointOfView = rig.camera
+        rig.scene.background.contents = NSColor(srgbRed: 0.13, green: 0.17, blue: 0.23, alpha: 1)
+        let folder = URL(fileURLWithPath: ".build/kidrah-motion-frames", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let clips: [(KidrahFace, KidrahPose, Int)] = [(.sipping, .sitting, 76), (.grooving, .standing, 48), (.hugging, .standing, 36)]
+        var frame = 0
+        for (face, pose, length) in clips {
+            for i in 0..<length {
+                let elapsed = Double(i) / 24
+                rig.update(face: face, pose: pose, time: elapsed,
+                           musicPlaying: face == .grooving, groove: face == .grooving ? 0.45 : 0)
+                let image = renderer.snapshot(atTime: Double(frame) / 24,
+                                              with: CGSize(width: 384, height: 384), antialiasingMode: .multisampling4X)
+                guard let data = image.tiffRepresentation, let bitmap = NSBitmapImageRep(data: data),
+                      let png = bitmap.representation(using: .png, properties: [:]) else {
+                    throw CocoaError(.coderInvalidValue)
+                }
+                try png.write(to: folder.appending(path: String(format: "frame-%03d.png", frame)))
+                frame += 1
+            }
+        }
+        print("Rendered \(frame) frames from the live 3D rig.")
+    }
+
+    @MainActor
+    private static func writeAvatarPreview() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw CocoaError(.featureUnsupported) }
+        let rig = KidrahRig()
+        let renderer = SCNRenderer(device: device, options: nil)
+        renderer.scene = rig.scene
+        renderer.pointOfView = rig.camera
+        let looks: [(String, KidrahFace, KidrahPose, Double, Bool)] = [
+            ("Idle", .ready, .standing, 0.8, false), ("Walking", .ready, .walking, 0.10, false),
+            ("Holding the mug", .sipping, .sitting, 0.1, false), ("Taking a sip", .sipping, .sitting, 1.1, false),
+            ("Dancing", .grooving, .standing, 0.26, false), ("Nap", .sleepy, .sleeping, 1.7, false),
+            ("Bubbles", .bubbles, .standing, 0.65, false), ("Flower", .bashful, .standing, 0.4, false),
+            ("Boop", .wink, .standing, 0.67, false), ("Hug", .hugging, .standing, 1.2, false),
+            ("Thinking", .thinking, .standing, 0.7, false), ("Unhinged", .ready, .standing, 0.7, true),
+        ]
+        let frames = looks.map { label, face, pose, time, devil in
+            rig.update(face: face, pose: pose, time: time, musicPlaying: face == .grooving, groove: 0.5, unhinged: devil)
+            return (label, renderer.snapshot(atTime: time, with: CGSize(width: 284, height: 300), antialiasingMode: .multisampling4X))
+        }
+        let gallery = LazyVGrid(columns: Array(repeating: GridItem(.fixed(142), spacing: 8), count: 4), spacing: 10) {
+            ForEach(Array(frames.enumerated()), id: \.offset) { _, frame in
+                VStack(spacing: 4) {
+                    Image(nsImage: frame.1).resizable().frame(width: 142, height: 150)
+                    Text(frame.0).font(.system(size: 12, weight: .medium)).foregroundStyle(.white)
                 }
             }
         }
-        .padding(14)
+        .padding(12)
         .background(Color(red: 0.13, green: 0.17, blue: 0.23))
-
-        let renderer = ImageRenderer(content: gallery)
-        renderer.scale = 2
-        guard let image = renderer.cgImage else { throw CocoaError(.coderInvalidValue) }
-        let bitmap = NSBitmapImageRep(cgImage: image)
-        guard let png = bitmap.representation(using: .png, properties: [:]) else { throw CocoaError(.fileWriteUnknown) }
+        let galleryRenderer = ImageRenderer(content: gallery)
+        galleryRenderer.scale = 2
+        guard let image = galleryRenderer.cgImage,
+              let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
+            throw CocoaError(.coderInvalidValue)
+        }
         try png.write(to: URL(fileURLWithPath: ".build/companion-preview.png"))
-        print("Rendered twelve 3D expressions and poses, including the interactive accessories.")
+        print("Rendered twelve poses from the live 3D rig.")
     }
 }

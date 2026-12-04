@@ -82,6 +82,7 @@ async function request(path, data) {
     headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
     body: JSON.stringify(data),
     signal: AbortSignal.timeout(5000),
+    redirect: 'error',
   });
   const body = await response.json();
   if (!response.ok) throw new Error(body.error ?? 'Kidrah could not reach the local service.');
@@ -109,6 +110,7 @@ export async function runForTab(tab, expectedJob) {
     const model = await (await fetch(chrome.runtime.getURL('model.json'))).json();
     let documentId;
     async function execute(command, ...args) {
+      await request('/api/permit-page-step', { id: job.id });
       const [current] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
       if (current?.id !== tab.id || current.url !== tab.url) {
         throw new Error('The Chrome tab changed. Run Kidrah again on the form.');

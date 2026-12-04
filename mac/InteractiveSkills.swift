@@ -11,13 +11,13 @@ enum SkillCommand: Equatable {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let command = text.lowercased().trimmingCharacters(in: .punctuationCharacters)
         switch command {
-        case "start focus", "start a focus session", "focus shuru karo", "ध्यान सत्र शुरू करो": return .startFocus(25)
+        case "start focus", "start a focus session": return .startFocus(25)
         case "pause focus", "pause focus session": return .pauseFocus
         case "resume focus", "resume focus session": return .resumeFocus
         case "stop focus", "end focus", "stop focus session", "end focus session": return .stopFocus
         case "focus status", "how much focus time is left": return .focusStatus
         case "list tasks", "show my tasks", "what's on my list", "mere tasks dikhao": return .listTasks
-        case "flip a coin", "toss a coin", "coin flip karo": return .choose(["Heads", "Tails"])
+        case "flip a coin", "toss a coin": return .choose(["Heads", "Tails"])
         default: break
         }
         if let value = payload(in: text, after: #"^(?:start (?:a )?focus(?: session)? for|focus for)\s+"#),
@@ -25,7 +25,7 @@ enum SkillCommand: Equatable {
            seconds % 60 == 0, (1...120).contains(seconds / 60) {
             return .startFocus(seconds / 60)
         }
-        if let title = payload(in: text, after: #"^(?:add (?:a )?task|add to my list|task add karo|काम जोड़ो)(?:\s*[:：-]\s*|\s+)"#) {
+        if let title = payload(in: text, after: #"^(?:add (?:a )?task|add to my list)(?:\s*[:：-]\s*|\s+)"#) {
             return .addTask(title)
         }
         if let title = payload(in: text, after: #"^(?:complete task|finish task|check off)(?:\s*[:：-]\s*|\s+)"#) {

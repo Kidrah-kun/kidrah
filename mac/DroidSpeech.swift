@@ -50,7 +50,7 @@ struct DroidSpeech: Sendable {
             let glyphs = word.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }
             let count = glyphs.count > 6 ? 3 : glyphs.count > 3 ? 2 : 1
             let question = word.hasSuffix("?")
-            let phraseEnd = word.last.map { "!?।.".contains($0) } ?? false
+            let phraseEnd = word.last.map { "!?.".contains($0) } ?? false
             let seed = glyphs.reduce(UInt32(0)) { ($0 &* 31) &+ $1.value }
             for note in 0..<count {
                 let variation = Double((seed >> (note * 4)) & 7)

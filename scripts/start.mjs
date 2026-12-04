@@ -3,8 +3,11 @@ import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { profileKeys } from '../agent/model.js';
 import { resolveIntent } from '../agent/intent.js';
+import { resolveDesktopCommand } from '../agent/desktop.js';
 import { talk, lookAtWindow } from '../agent/chat.js';
 import { serveOllama } from './ollama.mjs';
 
@@ -34,10 +37,18 @@ async function jsonBody(request, maximum = 128_000) {
 
 async function profileFor(url) {
   if (url.origin === demoOrigin) return demoProfile;
-  const file = await readFile(new URL('profile.local.json', root), 'utf8').catch(error => {
-    if (error.code === 'ENOENT') throw new Error('Create profile.local.json before running on this site.');
-    throw error;
-  });
+  const privatePath = join(homedir(), 'Library', 'Application Support', 'Kidrah', 'profile.local.json');
+  const paths = [privatePath, new URL('profile.local.json', root)];
+  let file;
+  for (const path of paths) {
+    try {
+      file = await readFile(path, 'utf8');
+      break;
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
+  if (file === undefined) throw new Error('Use Edit profile in Kidrah before running on this site.');
   const data = JSON.parse(file);
   return Object.fromEntries(profileKeys.filter(key => typeof data[key] === 'string')
     .map(key => [key, data[key].trim().slice(0, 500)]));
@@ -87,6 +98,12 @@ const server = createServer(async (request, response) => {
     }
     if (request.method !== 'POST') return reply(404, { error: 'Unknown endpoint.' });
     const body = await jsonBody(request, request.url === '/api/screen' ? 1_500_000 : 128_000);
+    if (request.url === '/api/private') {
+      ++queueVersion;
+      if (job?.origin !== demoOrigin) job = undefined;
+      state = { stage: 'idle', message: 'Local-only mode is active.' };
+      return reply(200, state);
+    }
     if (request.url === '/api/browser-motion') {
       if (![-1, 0, 1].includes(body.direction)) return reply(400, { error: 'Invalid tab direction.' });
       browserMotion = { id: ++browserMotionID, at: Date.now(), direction: body.direction };
@@ -115,14 +132,16 @@ const server = createServer(async (request, response) => {
           return reply(400, { error: 'Enter a message of up to 1,000 characters.' });
         }
         const command = body.command.trim();
-        const formLanguage = /\b(form|field|fields|boxes|fill|autofill|enter|application|submit)\b|फ़ॉर्म|फॉर्म/i.test(command);
+        const formLanguage = /\b(form|field|fields|boxes|fill|autofill|enter|application|submit)\b/i.test(command);
         const resolution = formLanguage ? await resolveIntent(command) : { intent: 'unsupported' };
         if (version !== queueVersion) return reply(409, { error: 'The request changed. Try again.' });
         ({ intent: mode, source } = resolution);
         if (mode === 'unsupported' && source !== 'command rules') {
+          const desktopCommand = await resolveDesktopCommand(command);
+          if (version !== queueVersion) return reply(409, { error: 'The request changed. Try again.' });
+          if (desktopCommand) return reply(200, { stage: 'desktop', message: '', desktopCommand, source: 'Local command model' });
           try {
-            const speechLanguage = ['en', 'hi'].includes(body.speechLanguage) ? body.speechLanguage : undefined;
-            const answer = await talk(command, body.history, fetch, speechLanguage);
+            const answer = await talk(command, body.history, fetch, body.spoken === true);
             return reply(200, { stage: 'chat', ...answer });
           } catch {
             return reply(503, { error: 'The local chat model is unavailable. Restart Kidrah and check that Ollama is installed.' });
@@ -134,7 +153,9 @@ const server = createServer(async (request, response) => {
         if (job?.running) return reply(409, { error: 'A form is already being processed.' });
       }
       if (!['suggest', 'fill'].includes(mode)) return reply(400, { error: 'Choose Suggest or Fill.' });
-      const queued = queue(mode, body.site, source, body.useCurrentTab === true);
+      const allowExternal = body.localOnly === false;
+      const queued = queue(mode, allowExternal ? body.site : '', source,
+        allowExternal && body.useCurrentTab === true);
       return queued ? reply(200, queued)
         : reply(400, { error: 'Enter a valid HTTPS address, such as https://example.com.' });
     }
@@ -175,6 +196,10 @@ const server = createServer(async (request, response) => {
       current.expires = Date.now() + 45_000;
       state = { stage: 'running', message: 'Reading the form on ' + url.host + '…' };
       return reply(200, { job: { id: current.id, mode: current.mode }, profile });
+    }
+    if (request.url === '/api/permit-page-step') {
+      if (!job?.running || job.id !== body.id) return reply(409, { error: 'The form request is no longer active.' });
+      return reply(200, { allowed: true });
     }
     if (request.url === '/api/finish' && job?.running && job.id === body.id) {
       state = body.error

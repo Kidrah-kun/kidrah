@@ -5,12 +5,10 @@ enum QuickToolsEvaluation {
     @MainActor
     static func main() async throws {
         precondition(ScreenCommand.parse("Who am I messaging?") == .inspect)
-        precondition(ScreenCommand.parse("Kisse baat ho rahi hai?") == .inspect)
+        precondition(ScreenCommand.parse("Kisse baat ho rahi hai?") == nil)
         precondition(ScreenCommand.parse("Continue chatting with the person I am chatting with") == .draft)
-        precondition(ScreenCommand.parse("Type this: नमस्ते") == .type("नमस्ते"))
+        precondition(ScreenCommand.parse("Type this: café") == .type("café"))
         precondition(ScreenCommand.parse("Please type this for me. Hello there!") == .type("Hello there!"))
-        precondition(ScreenCommand.parse("Type karo, kal milte hain.") == .type("kal milte hain."))
-        precondition(ScreenCommand.parse("टाइप करो। कल मिलते हैं।") == .type("कल मिलते हैं।"))
         precondition(ScreenCommand.parse("Hello") == nil)
         let search = ChromeCommand.parse("Search for calm music on YouTube")
         precondition(search?.url.host == "www.youtube.com")

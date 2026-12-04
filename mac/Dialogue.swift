@@ -1,12 +1,12 @@
 import Foundation
 
-func romanizedHindi(_ text: String) -> String {
-    text.replacing(#/[\p{Script=Devanagari}।॥]+/#) { match in
-        let original = String(match.output)
-        let letters = original.applyingTransform(.toLatin, reverse: false) ?? original
-        return letters.folding(options: .diacriticInsensitive, locale: Locale(identifier: "en"))
-            .replacingOccurrences(of: "।", with: ".")
-            .replacingOccurrences(of: "॥", with: ".")
+enum KidrahIdentity {
+    static func reply(to question: String) -> String? {
+        let text = question.lowercased().replacingOccurrences(of: "’", with: "'")
+            .trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        let pattern = #"^(?:(?:please|(?:can|could|would) you tell me|tell me) )*(?:who (?:is|was) your (?:parent|father|dad|daddy|creator)|who's your (?:parent|father|dad|daddy|creator)|who (?:your (?:parent|father|dad|daddy|creator) is|made you|created you)|what(?: is|'s) your (?:parent|father|dad|daddy|creator)'s name)$"#
+        guard text.range(of: pattern, options: .regularExpression) != nil else { return nil }
+        return "My parent is Hardik Hathwal."
     }
 }
 
@@ -93,6 +93,7 @@ struct RunState: Decodable {
     let stage: String
     let message: String
     var result: RunResult? = nil
+    var desktopCommand: String? = nil
     var source: String? = nil
     var recipient: String? = nil
     var draft: String? = nil

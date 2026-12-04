@@ -8,15 +8,15 @@ enum ScreenCommand: Equatable {
     case type(String)
 
     static func parse(_ command: String) -> ScreenCommand? {
-        if let prefix = command.range(of: #"(?i)^(?:please\s+)?(?:type\s+this(?:\s+for\s+me)?|यह\s+टाइप\s+करो|टाइप\s+करो|(?:yeh\s+)?type\s+karo|type)(?:\s*[:,.：।–—-]\s*|\s+)"#, options: .regularExpression) {
+        if let prefix = command.range(of: #"(?i)^(?:please\s+)?(?:type\s+this(?:\s+for\s+me)?|type)(?:\s*[:,.：–—-]\s*|\s+)"#, options: .regularExpression) {
             let literal = String(command[prefix.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
             return literal.isEmpty ? nil : .type(literal)
         }
-        if command.range(of: #"(?i)\b(?:continue (?:the |this )?chat(?:ting)?|draft (?:a |my |the |this )?reply|reply to (?:this|them|the person)|chat continue|reply (?:likh|karo))\b|जवाब लिख|चैट जारी"#,
+        if command.range(of: #"(?i)\b(?:continue (?:the |this )?chat(?:ting)?|draft (?:a |my |the |this )?reply|reply to (?:this|them|the person)|chat continue)\b"#,
                          options: .regularExpression) != nil {
             return .draft
         }
-        if command.range(of: #"(?i)\b(?:my screen|on screen|on the screen|this window|what (?:do|can) you see|who am i (?:messaging|texting|chatting|talking)|screen (?:pe|par)|kisse (?:baat|chat))\b|स्क्रीन|किससे बात"#,
+        if command.range(of: #"(?i)\b(?:my screen|on screen|on the screen|this window|what (?:do|can) you see|who am i (?:messaging|texting|chatting|talking))\b"#,
                          options: .regularExpression) != nil {
             return .inspect
         }

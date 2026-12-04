@@ -53,15 +53,7 @@ final class KidrahVoice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     func say(_ text: String, captionText: String? = nil) {
         guard enabled else { return }
         if let preset = availablePresets.first(where: { $0.id == selectedID && $0.droidVoice != nil }) {
-            speak(captionText ?? romanizedHindi(text), using: preset)
-            return
-        }
-        if Self.hasHindiText(text) {
-            if engine.ready {
-                speak(text, using: KidrahVoiceOption(id: "kokoro:33", label: "Omega", style: "Hindi", speaker: 33))
-            } else if let utterance = Self.hindiUtterance(for: text) {
-                speak(utterance)
-            }
+            speak(captionText ?? text, using: preset)
             return
         }
         guard let preset = (availablePresets + previousVoices).first(where: { $0.id == selectedID }) else { return }
@@ -98,8 +90,6 @@ final class KidrahVoice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
                 guard !Task.isCancelled, requestID == id else { return }
                 if let result, let player = try? AVAudioPlayer(data: result) {
                     playReply(player)
-                } else if Self.hasHindiText(text) {
-                    if let utterance = Self.hindiUtterance(for: text) { speak(utterance) }
                 } else if preset.pocketVoice == nil,
                           let fallback = previousVoices.first(where: { $0.speaker == nil }),
                           let utterance = Self.utterance(for: text, voice: fallback) {
@@ -176,17 +166,6 @@ final class KidrahVoice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         utterance.pitchMultiplier = 1.10
         utterance.preUtteranceDelay = 0.08
         return utterance
-    }
-
-    private static func hasHindiText(_ text: String) -> Bool {
-        text.unicodeScalars.contains { (0x0904...0x0963).contains($0.value) }
-    }
-
-    private static func hindiUtterance(for text: String) -> AVSpeechUtterance? {
-        guard let voice = AVSpeechSynthesisVoice.speechVoices().filter({
-            $0.language.hasPrefix("hi-") && $0.gender == .male
-        }).max(by: { $0.quality.rawValue < $1.quality.rawValue }) else { return nil }
-        return utterance(for: text, voice: KidrahVoiceOption(id: voice.identifier, label: voice.name, style: "Hindi", speaker: nil))
     }
 
     func signalWake(standalone: Bool = false) {

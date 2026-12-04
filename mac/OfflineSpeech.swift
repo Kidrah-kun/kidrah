@@ -1,57 +1,75 @@
 import AVFoundation
+import Metal
 
 struct OfflineSpeech: Sendable {
-    struct Transcript: Sendable {
-        let text: String
-        let language: String?
-    }
-
     private let binary = ["/opt/homebrew/bin/whisper-cli", "/usr/local/bin/whisper-cli"]
         .first(where: FileManager.default.isExecutableFile(atPath:))
+    private static let useGPU: Bool = {
+        guard ProcessInfo.processInfo.environment["KIDRAH_SPEECH_CPU"] != "1",
+              let device = MTLCreateSystemDefaultDevice() else { return false }
+        return device.makeBuffer(length: 8 * 1024 * 1024, options: .storageModePrivate) != nil
+    }()
     private let model: URL
     #if KIDRAH_WHISPER
     private let session = WhisperSession()
     #endif
 
     init(workspace: URL) {
-        model = workspace.appending(path: ".build/speech/ggml-large-v3-turbo-q5_0.bin")
+        let folder = workspace.appending(path: ".build/speech", directoryHint: .isDirectory)
+        let models = ["ggml-small.en-q5_1.bin", "ggml-small-q5_1.bin", "ggml-large-v3-turbo-q5_0.bin"]
+            .map { folder.appending(path: $0) }
+        model = models.first { FileManager.default.isReadableFile(atPath: $0.path) } ?? models[0]
     }
 
-    var ready: Bool { binary != nil && FileManager.default.isReadableFile(atPath: model.path) }
+    var ready: Bool {
+        guard FileManager.default.isReadableFile(atPath: model.path) else { return false }
+        #if KIDRAH_WHISPER
+        return true
+        #else
+        return binary != nil
+        #endif
+    }
 
     func prepare() {
         #if KIDRAH_WHISPER
-        if ready { session.prepare(model: model) }
+        if ready { session.prepare(model: model, useGPU: Self.useGPU) }
         #endif
     }
 
-    func transcribe(_ audio: Data, fullContext: Bool = false) throws -> Transcript {
-        guard let binary, ready else { throw CocoaError(.fileNoSuchFile) }
+    func preview(_ wave: Data) -> String? {
         #if KIDRAH_WHISPER
-        if let result = session.transcribe(audio, model: model, fullContext: fullContext) {
-            return Transcript(text: Self.clean(result.text), language: result.language)
+        if case .text(let text) = session.preview(wave) { return Self.clean(text) }
+        #endif
+        return nil
+    }
+
+    func transcribe(_ audio: Data) throws -> String {
+        guard ready, audio.count > 44, audio.count.isMultiple(of: 2) else { throw CocoaError(.fileNoSuchFile) }
+        #if KIDRAH_WHISPER
+        switch session.transcribe(audio, model: model, useGPU: Self.useGPU) {
+        case .text(let result): return Self.clean(result)
+        case .decodeFailed: throw CocoaError(.fileReadUnknown)
+        case .unavailable: break
         }
         #endif
+        guard let binary else { throw CocoaError(.fileNoSuchFile) }
         let directory = FileManager.default.temporaryDirectory.appending(path: "kidrah-speech-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
                                                 attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: directory) }
-        let result = directory.appending(path: "transcript")
-        do {
-            return try run(audio, executable: binary, result: result, cpuOnly: false)
-        } catch {
-            return try run(audio, executable: binary, result: result, cpuOnly: true)
-        }
+        return try run(audio, executable: binary, result: directory.appending(path: "transcript"))
     }
 
-    private func run(_ audio: Data, executable: String, result: URL, cpuOnly: Bool) throws -> Transcript {
+    private func run(_ audio: Data, executable: String, result: URL) throws -> String {
         let process = Process()
         let input = Pipe()
+        let samples = (audio.count - 44) / 2
+        let context = max(samples >= 40_000 ? 384 : 256, min(1500, (((samples + 319) / 320 + 24 + 31) / 32) * 32))
         process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = ["-m", model.path, "-f", "-", "-l", "auto", "-np",
-                             "--prompt", "K, Hey K, Kidrah, हे के, किडराह।",
+        process.arguments = ["-m", model.path, "-f", "-", "-l", "en", "-np", "-ac", String(context),
+                             "--prompt", "Kidrah, Kay, Chrome, Finder, Notes, TextEdit, Spotify, YouTube, Apple Music. Play the song by the artist.",
                              "-nt", "-oj", "-of", result.path, "-bs", "1", "-bo", "1", "-nf"]
-            + (cpuOnly ? ["-ng"] : [])
+            + (Self.useGPU ? [] : ["-ng"])
         process.standardInput = input
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
@@ -59,7 +77,7 @@ struct OfflineSpeech: Sendable {
         let timeout = DispatchWorkItem {
             if process.isRunning { process.terminate() }
         }
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 18, execute: timeout)
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 9, execute: timeout)
         defer { timeout.cancel() }
         _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         do {
@@ -75,7 +93,7 @@ struct OfflineSpeech: Sendable {
         guard process.terminationStatus == 0 else { throw CocoaError(.fileReadUnknown) }
         let data = try Data(contentsOf: result.appendingPathExtension("json"))
         let response = try JSONDecoder().decode(WhisperOutput.self, from: data)
-        return Transcript(text: Self.clean(response.transcription.map(\.text).joined(separator: " ")), language: response.result.language)
+        return Self.clean(response.transcription.map(\.text).joined(separator: " "))
     }
 
     private static func clean(_ text: String) -> String {
@@ -84,16 +102,18 @@ struct OfflineSpeech: Sendable {
     }
 
     private struct WhisperOutput: Decodable {
-        struct Result: Decodable { let language: String? }
         struct Segment: Decodable { let text: String }
-        let result: Result
         let transcription: [Segment]
     }
 }
 
 #if KIDRAH_WHISPER
-// Whisper's context is shared across utterances and can only be used by one decoder at a time.
+// Both models initialize the same ggml backend registry.
+private let whisperModelLoadLock = NSLock()
+
+// Serialize access to the warm model across microphone requests.
 private final class WhisperSession: @unchecked Sendable {
+    enum Decode { case text(String), decodeFailed, unavailable }
     private let lock = NSLock()
     private var context: OpaquePointer?
     private var attempted = false
@@ -102,69 +122,186 @@ private final class WhisperSession: @unchecked Sendable {
         if let context { kidrah_whisper_close(context) }
     }
 
-    func prepare(model: URL) {
-        lock.withLock { load(model) }
+    func prepare(model: URL, useGPU: Bool) {
+        lock.withLock { load(model, useGPU: useGPU) }
     }
 
-    func transcribe(_ wave: Data, model: URL, fullContext: Bool) -> (text: String, language: String?)? {
+    func transcribe(_ wave: Data, model: URL, useGPU: Bool) -> Decode {
         lock.withLock {
-            load(model)
-            // The microphone sink writes 16 kHz mono PCM with a fixed 44-byte WAV header.
-            guard let context, wave.count > 44, wave.count.isMultiple(of: 2) else { return nil }
-            var text = [CChar](repeating: 0, count: 4096)
-            var detected = [CChar](repeating: 0, count: 8)
-            let status = wave.withUnsafeBytes { bytes in
-                guard let start = bytes.bindMemory(to: UInt8.self).baseAddress else { return -1 as Int32 }
-                return kidrah_whisper_decode(context, start.advanced(by: 44), Int32((wave.count - 44) / 2),
-                                             fullContext ? 1 : 0, &text, text.count, &detected)
-            }
-            guard status == 0 else { return nil }
-            let code = String(decoding: detected.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
-            return (String(decoding: text.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self),
-                    code.isEmpty ? nil : code)
+            load(model, useGPU: useGPU)
+            return decode(wave)
         }
     }
 
-    private func load(_ model: URL) {
+    func preview(_ wave: Data) -> Decode {
+        guard lock.try() else { return .unavailable }
+        defer { lock.unlock() }
+        return decode(wave)
+    }
+
+    private func decode(_ wave: Data) -> Decode {
+        guard let context else { return .unavailable }
+        // The microphone sink produces fixed-format 16 kHz mono PCM.
+        var text = [CChar](repeating: 0, count: 4096)
+        let status = wave.withUnsafeBytes { bytes in
+            guard let start = bytes.bindMemory(to: UInt8.self).baseAddress else { return -1 as Int32 }
+            return kidrah_whisper_decode(context, start.advanced(by: 44), Int32((wave.count - 44) / 2),
+                                         &text, text.count)
+        }
+        guard status == 0 else { return .decodeFailed }
+        return .text(String(decoding: text.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self))
+    }
+
+    private func load(_ model: URL, useGPU: Bool) {
         guard !attempted else { return }
         attempted = true
-        context = kidrah_whisper_open(model.path)
+        context = whisperModelLoadLock.withLock { kidrah_whisper_open(model.path, useGPU ? 1 : 0) }
     }
 }
 #endif
+
+final class OfflineSpeechGate: @unchecked Sendable {
+    private let model: URL
+    #if KIDRAH_WHISPER
+    private let lock = NSLock()
+    private var context: OpaquePointer?
+    private var attempted = false
+    #endif
+
+    init(workspace: URL) {
+        model = workspace.appending(path: ".build/speech/ggml-silero-v6.2.0.bin")
+    }
+
+    #if KIDRAH_WHISPER
+    deinit {
+        if let context { kidrah_voice_gate_close(context) }
+    }
+    #endif
+
+    func prepare() {
+        #if KIDRAH_WHISPER
+        lock.withLock { load() }
+        #endif
+    }
+
+    func containsSpeech(_ wave: Data) -> Bool? {
+        guard wave.count > 44, wave.count.isMultiple(of: 2) else { return nil }
+        #if KIDRAH_WHISPER
+        return lock.withLock {
+            load()
+            guard let context else { return nil }
+            let result = wave.withUnsafeBytes { bytes in
+                guard let start = bytes.bindMemory(to: UInt8.self).baseAddress else { return -1 as Int32 }
+                return kidrah_voice_gate_accepts(context, start.advanced(by: 44), Int32((wave.count - 44) / 2))
+            }
+            return result < 0 ? nil : result == 1
+        }
+        #else
+        return nil
+        #endif
+    }
+
+    #if KIDRAH_WHISPER
+    private func load() {
+        guard !attempted else { return }
+        attempted = true
+        if FileManager.default.isReadableFile(atPath: model.path) {
+            context = whisperModelLoadLock.withLock { kidrah_voice_gate_open(model.path) }
+        }
+    }
+    #endif
+}
+
+private enum MicrophoneSamples {
+    static func channel(in buffer: AVAudioPCMBuffer) -> (UnsafeBufferPointer<Float>, Float)? {
+        guard let channels = buffer.floatChannelData, buffer.frameLength > 0 else { return nil }
+        let count = Int(buffer.frameLength)
+        var best = UnsafeBufferPointer(start: channels[0], count: count)
+        var energy: Float = 0
+        for index in 0..<min(Int(buffer.format.channelCount), 4) {
+            let channel = UnsafeBufferPointer(start: channels[index], count: count)
+            let sum = channel.reduce(Float(0)) { $0 + $1 * $1 }
+            if sum > energy {
+                best = channel
+                energy = sum
+            }
+        }
+        return (best, sqrt(energy / Float(count)))
+    }
+}
+
+final class PushToTalkAudio: @unchecked Sendable {
+    private let rate: Double
+    private let lock = NSLock()
+    private var samples: [Float] = []
+
+    init(rate: Double) { self.rate = rate }
+
+    func append(_ buffer: AVAudioPCMBuffer) {
+        guard let (channel, _) = MicrophoneSamples.channel(in: buffer) else { return }
+        lock.withLock {
+            let available = max(0, Int(rate * 15) - samples.count)
+            samples.append(contentsOf: channel.prefix(available))
+        }
+    }
+
+    func finish() -> Data? {
+        let captured = lock.withLock {
+            defer { samples.removeAll() }
+            return samples
+        }
+        guard captured.count >= Int(rate * 0.12) else { return nil }
+        return UtteranceAudioSink.wave(captured, rate: rate)
+    }
+}
+
+final class SpeechEndpoint: @unchecked Sendable {
+    private let lock = NSLock()
+    private var confirmedFrame = 0
+
+    func confirm(through frame: Int) {
+        lock.withLock { confirmedFrame = max(confirmedFrame, frame) }
+    }
+
+    func covers(lastVoicedFrame: Int, tolerance: Int) -> Bool {
+        lock.withLock { confirmedFrame > 0 && lastVoicedFrame <= confirmedFrame + tolerance }
+    }
+}
 
 // AVAudioEngine serializes the tap callbacks. One sink emits at most one utterance.
 final class UtteranceAudioSink: @unchecked Sendable {
     private let rate: Double
     private let emit: @Sendable (Data) -> Void
-    private let onSpeech: (@Sendable () -> Void)?
+    private let onUtterance: (@Sendable () -> Void)?
+    private var reportedUtterance = false
+    private let endpoint: SpeechEndpoint?
+    private let preview: (@Sendable (Data, Int, Bool) -> Void)?
+    private let firstPreviewFrames: Int
+    private var lastPreview = 0
+    private var previews = 0
+    private var previewedPause = false
     private var preRoll: [Float] = []
     private var samples: [Float] = []
     private var voiced = 0
     private var silence = 0
     private var sent = false
     private var floor: Float = 0.002
-    private var hasReportedOnset = false
-    private var recentVoice = 0
-    private var settlingFrames: Int
 
-    init(rate: Double, onSpeech: (@Sendable () -> Void)? = nil, emit: @escaping @Sendable (Data) -> Void) {
+    init(rate: Double, endpoint: SpeechEndpoint? = nil, previewAfter: TimeInterval = 0.8,
+         preview: (@Sendable (Data, Int, Bool) -> Void)? = nil,
+         onUtterance: (@Sendable () -> Void)? = nil, emit: @escaping @Sendable (Data) -> Void) {
         self.rate = rate
         self.emit = emit
-        self.onSpeech = onSpeech
-        settlingFrames = onSpeech == nil ? 0 : Int(rate * 0.16)
+        self.onUtterance = onUtterance
+        self.endpoint = endpoint
+        self.preview = preview
+        firstPreviewFrames = Int(rate * previewAfter)
     }
 
     func append(_ buffer: AVAudioPCMBuffer) {
-        guard !sent, let channel = buffer.floatChannelData?.pointee, buffer.frameLength > 0 else { return }
-        let chunk = UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength))
-        let rms = sqrt(chunk.reduce(Float(0)) { $0 + $1 * $1 } / Float(chunk.count))
-        if settlingFrames > 0 {
-            settlingFrames -= chunk.count
-            return
-        }
-        let lookingForInterruption = onSpeech != nil && !hasReportedOnset
-        let isVoiced = rms > (lookingForInterruption ? max(0.016, floor * 3) : max(0.003, min(0.012, floor * 2.3)))
+        guard !sent, let (chunk, rms) = MicrophoneSamples.channel(in: buffer) else { return }
+        let threshold = max(0.0017, min(0.009, floor * (samples.isEmpty ? 2.0 : 1.45)))
+        let isVoiced = rms > threshold
         if samples.isEmpty && !isVoiced {
             floor = min(0.018, floor * 0.97 + rms * 0.03)
             preRoll.append(contentsOf: chunk)
@@ -179,30 +316,45 @@ final class UtteranceAudioSink: @unchecked Sendable {
         samples.append(contentsOf: chunk)
         if isVoiced {
             voiced += chunk.count
-            recentVoice += chunk.count
             silence = 0
+            if !reportedUtterance && voiced >= Int(rate * 0.12) {
+                reportedUtterance = true
+                onUtterance?()
+            }
         } else {
             silence += chunk.count
-            if silence > Int(rate * 0.075) { recentVoice = 0 }
         }
-        if lookingForInterruption, recentVoice >= Int(rate * 0.19) {
-            hasReportedOnset = true
-            onSpeech?()
+        let lastVoicedFrame = samples.count - silence
+        let midSpeech = isVoiced && voiced >= firstPreviewFrames
+            && lastVoicedFrame - lastPreview >= Int(rate * 0.46)
+        // A short request may end before the first mid-sentence preview.
+        let tailFrames = Int(rate * 0.15)
+        let firstPause = !previewedPause && !isVoiced && voiced >= Int(rate * 0.20)
+            && silence >= tailFrames
+        if let preview, previews < 6, midSpeech || firstPause {
+            previewedPause = previewedPause || firstPause
+            lastPreview = lastVoicedFrame
+            previews += 1
+            // An end-of-sentence preview uses the same padding as the final capture.
+            let window = firstPause ? samples.prefix(lastVoicedFrame + tailFrames) : samples[...]
+            preview(Self.wave(window, rate: rate), lastVoicedFrame, firstPause)
         }
-        let pause = onSpeech == nil ? 0.46 : 0.7
+        let complete = silence >= Int(rate * 0.25)
+            && endpoint?.covers(lastVoicedFrame: lastVoicedFrame, tolerance: Int(rate * 0.06)) == true
+        let pause = complete || voiced < Int(rate * 0.18) ? 0.25 :
+            samples.count < Int(rate * 3.2) ? 0.33 : 0.51
         guard silence >= Int(rate * pause) || samples.count >= Int(rate * 15) else { return }
-        guard voiced >= Int(rate * 0.075), onSpeech == nil || hasReportedOnset else {
+        guard voiced >= Int(rate * 0.075) else {
             samples.removeAll(keepingCapacity: true)
             voiced = 0
             silence = 0
-            recentVoice = 0
             return
         }
         sent = true
-        emit(Self.wave(samples, rate: rate))
+        emit(Self.wave(samples.prefix(lastVoicedFrame + tailFrames), rate: rate))
     }
 
-    private static func wave(_ samples: [Float], rate: Double) -> Data {
+    fileprivate static func wave<C: RandomAccessCollection>(_ samples: C, rate: Double) -> Data where C.Index == Int, C.Element == Float {
         let outputRate = 16_000
         let count = Int(Double(samples.count) * Double(outputRate) / rate)
         var wave = Data("RIFF".utf8)
@@ -222,11 +374,13 @@ final class UtteranceAudioSink: @unchecked Sendable {
         wave.append(contentsOf: "data".utf8)
         write(UInt32(count * 2))
         let step = rate / Double(outputRate)
+        let peak = samples.reduce(Float(0)) { max($0, abs($1)) }
+        let gain: Float = peak > 0 ? min(4, max(1, 0.25 / peak)) : 1
         for index in 0..<count {
             let start = min(samples.count - 1, Int(Double(index) * step))
             let end = min(samples.count, max(start + 1, Int(Double(index + 1) * step)))
             let value = samples[start..<end].reduce(0, +) / Float(end - start)
-            write(Int16(max(-1, min(1, value)) * 32767))
+            write(Int16(max(-1, min(1, value * gain)) * 32767))
         }
         return wave
     }

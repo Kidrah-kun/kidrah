@@ -40,23 +40,13 @@ if (liveModel) {
   assert.equal(follow.stage, 'chat');
   assert.ok(follow.message.length > 8);
   console.log('PASS two ordinary chat turns through local Ollama.');
-  if (process.argv.includes('--with-languages')) {
-    const history = [];
-    const turns = [
-      { command: 'How are you today?', speechLanguage: 'en', script: /^(?=.*[a-z])[\p{Script=Latin}\P{L}]+$/isu },
-      { command: 'तुम्हारा नाम क्या है?', speechLanguage: 'hi', script: /^(?=.*\b(?:mera|naam|main|hai|hoon)\b)[\p{Script=Latin}\P{L}]+$/isu },
-      { command: 'Aaj mood kaisa hai? Kuch fun batao.', speechLanguage: 'en', script: /^(?=.*\b(?:aaj|mera|hai|haan|kuch|ek|hoon|suno)\b)[\p{Script=Latin}\P{L}]+$/isu },
-      { command: 'What are you?', speechLanguage: 'en', script: /^(?=.*[a-z])[\p{Script=Latin}\P{L}]+$/isu },
-    ];
-    for (const { command, speechLanguage, script } of turns) {
-      const [code, answer] = await api('command', { command, speechLanguage, history });
-      assert.equal(code, 200, answer.error);
-      assert.equal(answer.source, 'qwen3:4b-instruct');
-      assert.match(answer.message, script);
-      history.push({ role: 'user', content: command }, { role: 'assistant', content: answer.message });
-    }
-    console.log('PASS English, Roman Hindi, Hinglish, and English again in one local conversation.');
-  }
+  const desktopStarted = performance.now();
+  const [desktopCode, desktop] = await api('command', { command: 'Turn the sound way down' });
+  assert.equal(desktopCode, 200, desktop.error);
+  assert.equal(desktop.stage, 'desktop');
+  assert.equal(desktop.desktopCommand, 'volume down');
+  console.log('PASS constrained local desktop model in ' + Math.round(performance.now() - desktopStarted) + ' ms.');
+
   const [status, state] = await api('command', { command: 'Put my details in the form, then submit it.', site: '' });
   assert.equal(status, 200);
   assert.equal(state.stage, 'chat');
@@ -73,7 +63,15 @@ const request = liveModel
   ? { endpoint: 'command', body: { command: 'Please put my details into the form that is open.', site: '' } }
   : { endpoint: 'queue', body: { mode: 'fill', site: '' } };
 assert.equal((await api('browser-ready', { origin: 'https://example.com' }))[1].pending, null);
-assert.equal((await api('queue', { mode: 'fill', site: 'https://example.com' }))[0], 200);
+const outsideSite = 'https://example.com';
+assert.equal((await api('queue', { mode: 'fill', site: outsideSite, useCurrentTab: true }))[0], 200);
+assert.equal((await api('browser-ready', { origin: outsideSite }))[1].pending, null);
+assert.equal((await api('claim', { url: outsideSite }))[0], 403);
+assert.equal((await api('queue', { mode: 'fill', site: outsideSite, localOnly: false }))[0], 200);
+assert.ok((await api('browser-ready', { origin: outsideSite }))[1].pending);
+assert.equal((await api('private', {}))[0], 200);
+assert.equal((await api('browser-ready', { origin: outsideSite }))[1].pending, null);
+assert.equal((await api('queue', { mode: 'fill', site: outsideSite, localOnly: false }))[0], 200);
 
 const testDirectory = await mkdtemp(join(tmpdir(), 'kidrah-chrome-'));
 const extension = join(testDirectory, 'extension');

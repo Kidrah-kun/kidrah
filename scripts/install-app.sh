@@ -13,5 +13,8 @@ fi
 
 /usr/bin/codesign --verify "$bundle"
 /usr/bin/ditto --noextattr "$bundle" "$destination"
-/usr/bin/codesign --verify "$destination"
+if /usr/bin/xattr -p com.apple.FinderInfo "$destination" >/dev/null 2>&1; then
+  /usr/bin/xattr -d com.apple.FinderInfo "$destination"
+fi
+/usr/bin/codesign --verify --strict "$destination"
 printf 'Installed %s\n' "$destination"

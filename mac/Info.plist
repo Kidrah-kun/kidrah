@@ -9,6 +9,7 @@
     <key>CFBundleShortVersionString</key><string>0.3.0</string>
     <key>CFBundleVersion</key><string>3</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
+    <key>NSAppleEventsUsageDescription</key><string>Run the browser, playback, and messaging commands you request in the relevant Mac app.</string>
     <key>NSMicrophoneUsageDescription</key><string>Listen for the wake name K and spoken requests when enabled.</string>
     <key>NSSpeechRecognitionUsageDescription</key><string>Recognize the wake name K and spoken requests on this Mac.</string>
     <key>NSScreenCaptureUsageDescription</key><string>Recognize visible screen cues or detect music in system audio when you enable those features.</string>

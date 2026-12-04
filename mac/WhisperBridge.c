@@ -9,17 +9,16 @@
 
 struct KidrahWhisper {
     void *library;
+    uint64_t decode_budget_ns;
     struct whisper_context *context;
     __typeof__(&whisper_free) release;
     __typeof__(&whisper_full_default_params) defaults;
     __typeof__(&whisper_full) transcribe;
     __typeof__(&whisper_full_n_segments) segments;
     __typeof__(&whisper_full_get_segment_text) segment_text;
-    __typeof__(&whisper_full_lang_id) language;
-    __typeof__(&whisper_lang_str) language_code;
 };
 
-KidrahWhisper *kidrah_whisper_open(const char *model) {
+KidrahWhisper *kidrah_whisper_open(const char *model, int use_gpu) {
     KidrahWhisper *session = calloc(1, sizeof(*session));
     if (!session) return NULL;
     session->library = dlopen(KIDRAH_WHISPER_LIBRARY, RTLD_NOW | RTLD_LOCAL);
@@ -33,15 +32,15 @@ KidrahWhisper *kidrah_whisper_open(const char *model) {
     session->transcribe = dlsym(session->library, "whisper_full");
     session->segments = dlsym(session->library, "whisper_full_n_segments");
     session->segment_text = dlsym(session->library, "whisper_full_get_segment_text");
-    session->language = dlsym(session->library, "whisper_full_lang_id");
-    session->language_code = dlsym(session->library, "whisper_lang_str");
     if (!defaults || !initialize || !load_backends || !device || !session->release || !session->defaults ||
-        !session->transcribe || !session->segments || !session->segment_text ||
-        !session->language || !session->language_code) goto unavailable;
+        !session->transcribe || !session->segments || !session->segment_text) goto unavailable;
 
     load_backends();
     if (!device(GGML_BACKEND_DEVICE_TYPE_CPU)) goto unavailable;
-    session->context = initialize(model, defaults());
+    struct whisper_context_params params = defaults();
+    params.use_gpu = use_gpu != 0;
+    session->decode_budget_ns = (use_gpu ? 4ULL : 8ULL) * 1000000000ULL;
+    session->context = initialize(model, params);
     if (session->context) return session;
 unavailable:
     kidrah_whisper_close(session);
@@ -58,17 +57,24 @@ static bool deadline_passed(void *deadline) {
     return clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) > *(uint64_t *)deadline;
 }
 
-int kidrah_whisper_decode(KidrahWhisper *session, const uint8_t *pcm, int count,
-                         int full_context, char *text, size_t capacity, char *detected) {
+static float *normalize_pcm(const uint8_t *pcm, int count) {
+    if (count <= 0) return NULL;
     float *samples = malloc((size_t)count * sizeof(*samples));
-    if (!samples) return -1;
+    if (!samples) return NULL;
     for (int i = 0; i < count; i++) {
         const uint16_t value = pcm[2 * i] | ((uint16_t)pcm[2 * i + 1] << 8);
         samples[i] = (int16_t)value / 32768.0f;
     }
+    return samples;
+}
+
+int kidrah_whisper_decode(KidrahWhisper *session, const uint8_t *pcm, int count,
+                         char *text, size_t capacity) {
+    float *samples = normalize_pcm(pcm, count);
+    if (!samples) return -1;
     struct whisper_full_params params = session->defaults(WHISPER_SAMPLING_GREEDY);
-    params.language = "auto";
-    params.initial_prompt = "K, Hey K, Kidrah, हे के, किडराह।";
+    params.language = "en";
+    params.initial_prompt = "Kidrah, Kay, Chrome, Finder, Notes, TextEdit, Spotify, YouTube, Apple Music. Play the song by the artist.";
     params.no_context = true;
     params.no_timestamps = true;
     params.print_progress = false;
@@ -76,18 +82,19 @@ int kidrah_whisper_decode(KidrahWhisper *session, const uint8_t *pcm, int count,
     params.print_timestamps = false;
     params.greedy.best_of = 1;
     params.temperature_inc = 0;
-    // Give multilingual turns ample context while avoiding a full 30-second
-    // encoder window for short microphone clips.
-    if (!full_context && count < 8 * WHISPER_SAMPLE_RATE) params.audio_ctx = 768;
-    uint64_t deadline = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) + 8000000000ULL;
+    // Whisper's encoder steps are 20 ms. Leave roughly half a second of
+    // right context and keep at least 5.12 seconds to avoid short-clip repetition.
+    const int frames = (count + 319) / 320;
+    const int context = ((frames + 24 + 31) / 32) * 32;
+    const int minimum = count >= 40000 ? 384 : 256;
+    params.audio_ctx = context < minimum ? minimum : (context > 1500 ? 1500 : context);
+    uint64_t deadline = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) + session->decode_budget_ns;
     params.abort_callback = deadline_passed;
     params.abort_callback_user_data = &deadline;
     int result = session->transcribe(session->context, params, samples, count);
     free(samples);
     if (result) return result;
 
-    const char *code = session->language_code(session->language(session->context));
-    snprintf(detected, 8, "%s", code ? code : "");
     size_t length = 0;
     text[0] = '\0';
     int segments = session->segments(session->context);
@@ -97,6 +104,67 @@ int kidrah_whisper_decode(KidrahWhisper *session, const uint8_t *pcm, int count,
         if (size >= capacity - length) return -1;
         memcpy(text + length, segment, size + 1);
         length += size;
+    }
+    return 0;
+}
+
+
+struct KidrahVoiceGate {
+    void *library;
+    struct whisper_vad_context *context;
+    __typeof__(&whisper_vad_free) release;
+    __typeof__(&whisper_vad_detect_speech) detect;
+    __typeof__(&whisper_vad_n_probs) count;
+    __typeof__(&whisper_vad_probs) probabilities;
+};
+
+KidrahVoiceGate *kidrah_voice_gate_open(const char *model) {
+    KidrahVoiceGate *gate = calloc(1, sizeof(*gate));
+    if (!gate) return NULL;
+    gate->library = dlopen(KIDRAH_WHISPER_LIBRARY, RTLD_NOW | RTLD_LOCAL);
+    if (!gate->library) goto unavailable;
+    __typeof__(&whisper_vad_default_context_params) defaults = dlsym(gate->library, "whisper_vad_default_context_params");
+    __typeof__(&whisper_vad_init_from_file_with_params) initialize = dlsym(gate->library, "whisper_vad_init_from_file_with_params");
+    __typeof__(&ggml_backend_load_all) load_backends = dlsym(gate->library, "ggml_backend_load_all");
+    gate->release = dlsym(gate->library, "whisper_vad_free");
+    gate->detect = dlsym(gate->library, "whisper_vad_detect_speech");
+    gate->count = dlsym(gate->library, "whisper_vad_n_probs");
+    gate->probabilities = dlsym(gate->library, "whisper_vad_probs");
+    if (!defaults || !initialize || !load_backends || !gate->release || !gate->detect ||
+        !gate->count || !gate->probabilities) goto unavailable;
+
+    load_backends();
+    struct whisper_vad_context_params params = defaults();
+    params.use_gpu = false;
+    params.n_threads = 1;
+    gate->context = initialize(model, params);
+    if (gate->context) return gate;
+
+unavailable:
+    kidrah_voice_gate_close(gate);
+    return NULL;
+}
+
+void kidrah_voice_gate_close(KidrahVoiceGate *gate) {
+    if (gate->context) gate->release(gate->context);
+    if (gate->library) dlclose(gate->library);
+    free(gate);
+}
+
+int kidrah_voice_gate_accepts(KidrahVoiceGate *gate, const uint8_t *pcm, int count) {
+    float *samples = normalize_pcm(pcm, count);
+    if (!samples) return -1;
+    bool detected = gate->detect(gate->context, samples, count);
+    free(samples);
+    if (!detected) return -1;
+    const float *probabilities = gate->probabilities(gate->context);
+    int frames = gate->count(gate->context);
+    if (!probabilities || frames <= 0) return -1;
+    // Two 32 ms frames allow brief wake names but reject isolated peaks.
+    int consecutive = 0;
+    for (int i = 0; i < frames; ++i) {
+        consecutive = probabilities[i] >= 0.35f ? consecutive + 1 : 0;
+        if (consecutive >= 2) return 1;
     }
     return 0;
 }

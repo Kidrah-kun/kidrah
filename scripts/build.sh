@@ -23,7 +23,7 @@ trap 'rm -r "$stage"' EXIT
 bundle="$stage/Kidrah.app"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 cp mac/Info.plist "$bundle/Contents/"
-cp mac/Resources/AppIcon.icns "$bundle/Contents/Resources/"
+cp mac/Resources/AppIcon.icns mac/Resources/KidrahAvatars.png "$bundle/Contents/Resources/"
 printf '%s' "$PWD" > "$bundle/Contents/Resources/WorkspacePath.txt"
 whisper_build_object="$stage/WhisperBridge.o"
 source scripts/whisper-build-flags.sh

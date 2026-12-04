@@ -3,6 +3,13 @@ import ApplicationServices
 import Carbon
 import SwiftUI
 
+private final class LoopbackSessionDelegate: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
 private struct ChatMessage: Encodable, Identifiable {
     let id = UUID()
     let role: String
@@ -13,8 +20,9 @@ private struct QueueRequest: Encodable {
     let mode: String?
     let site: String
     let command: String?
-    let speechLanguage: String?
+    let spoken: Bool
     let useCurrentTab: Bool
+    let localOnly: Bool
     let history: [ChatMessage]
 }
 
@@ -39,18 +47,28 @@ private final class BuddyModel: ObservableObject {
             if !editingSite { site = "" }
         }
     }
+    @Published var unhingedLook = UserDefaults.standard.bool(forKey: "kidrahUnhingedLook") {
+        didSet { UserDefaults.standard.set(unhingedLook, forKey: "kidrahUnhingedLook") }
+    }
+    @Published var allowExternalDestinations = false
+    @Published var allowMusicStreaming = UserDefaults.standard.bool(forKey: "kidrahAllowMusicStreaming") {
+        didSet { UserDefaults.standard.set(allowMusicStreaming, forKey: "kidrahAllowMusicStreaming") }
+    }
+    var localOnly: Bool { !allowExternalDestinations }
     @Published var error: String?
     @Published var submitting = false
     @Published private(set) var pendingTyping: PendingTyping?
     @Published private(set) var typingTestStatus: String?
     let screenReactions = ScreenReactions()
+    private let desktop = DesktopControl()
+    private var earlyOpening: (id: UUID, name: String, task: Task<String?, Never>)?
     var onReply: ((String) -> Void)?
     var onPlay: ((KidrahPlay) -> Void)?
     var onComeHere: (() -> Void)?
     var onChromeTab: ((Int) -> Void)?
     private var lastBrowserMotionID: Int?
-    let quickTools = QuickTools(file: KidrahWorkspace.root.appending(path: "notes.local.json"))
-    let skills = InteractiveSkills(file: KidrahWorkspace.root.appending(path: "checklist.local.json"))
+    let quickTools = QuickTools(file: DesktopControl.personalFile("notes.local.json"))
+    let skills = InteractiveSkills(file: DesktopControl.personalFile("checklist.local.json"))
     private var updatedAt = Date.now
     var feedbackIsOld: Bool { Date.now.timeIntervalSince(updatedAt) > 13 }
     private let endpoint = URL(string: "http://127.0.0.1:43173")!
@@ -59,7 +77,7 @@ private final class BuddyModel: ObservableObject {
     private let managed = ProcessInfo.processInfo.environment["KIDRAH_MANAGED"] == "1"
     private var hasConnected = false
     private var consecutiveFailures = 0
-    private let session = URLSession(configuration: .ephemeral)
+    private let session = URLSession(configuration: .ephemeral, delegate: LoopbackSessionDelegate(), delegateQueue: nil)
     private var queueRevision = 0
 
     private func saveFormSite() {
@@ -88,7 +106,7 @@ private final class BuddyModel: ObservableObject {
     }
 
     func editProfile() {
-        let profile = KidrahWorkspace.root.appending(path: "profile.local.json")
+        let profile = DesktopControl.personalFile("profile.local.json")
         do {
             if !FileManager.default.fileExists(atPath: profile.path) {
                 let keys = ["fullName", "firstName", "lastName", "email", "phone", "country", "city", "startDate", "portfolio"]
@@ -134,19 +152,49 @@ private final class BuddyModel: ObservableObject {
         }
     }
 
-    func queue(_ mode: String? = nil, command: String? = nil, speechLanguage: String? = nil, spoken: Bool = false) async {
+    func queue(_ mode: String? = nil, command: String? = nil, spoken: Bool = false, utterance: UUID? = nil) async {
         guard !submitting else { return }
-        let value = command.flatMap { wakeCommand(in: $0) ?? $0 }?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let value = command.map { spoken ? $0 : wakeCommand(in: $0) ?? $0 }?.trimmingCharacters(in: .whitespacesAndNewlines)
         if mode == nil, value?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false { return }
-        if let value, ["come here", "come over here", "idhar aao", "इधर आओ"].contains(
+        if let value, ["come here", "come over here"].contains(
             value.lowercased().trimmingCharacters(in: .punctuationCharacters)) {
             if command == typedCommand { typedCommand = "" }
             onComeHere?()
             return
         }
+        if let value {
+            let style = value.lowercased().trimmingCharacters(in: .punctuationCharacters.union(.whitespacesAndNewlines))
+            if ["unhinged mode", "enable unhinged mode", "turn on unhinged mode",
+                "normal mode", "disable unhinged mode", "turn off unhinged mode"].contains(style) {
+                unhingedLook = !["normal mode", "disable unhinged mode", "turn off unhinged mode"].contains(style)
+                addReply(unhingedLook ? "Devil costume on." : "Back to my usual look.", to: value)
+                if command == typedCommand { typedCommand = "" }
+                return
+            }
+        }
+        if let value, let reply = KidrahIdentity.reply(to: value) {
+            addReply(reply, to: value)
+            if command == typedCommand { typedCommand = "" }
+            return
+        }
         if let value, let interaction = KidrahPlay.parse(value) {
             if command == typedCommand { typedCommand = "" }
             onPlay?(interaction)
+            return
+        }
+        if let value, let communication = CommunicationCommand.parse(value) {
+            await runDesktop([.communication(communication)], as: value, utterance: utterance)
+            if command == typedCommand { typedCommand = "" }
+            return
+        }
+        if let value, let handoff = ClaudeHandoff.parse(value) {
+            await runDesktop([.claude(handoff)], as: value, utterance: utterance)
+            if command == typedCommand { typedCommand = "" }
+            return
+        }
+        if let value, case .type(let literal) = ScreenCommand.parse(value), localOnly {
+            await handleLocalDictation(literal, as: value)
+            if command == typedCommand { typedCommand = "" }
             return
         }
         if let value, let screen = ScreenCommand.parse(value) {
@@ -165,21 +213,8 @@ private final class BuddyModel: ObservableObject {
             if command == typedCommand { typedCommand = "" }
             return
         }
-        if let value, let browser = ChromeCommand.parse(value) {
-            error = nil
-            guard let chrome = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.Chrome") else {
-                addReply("Chrome isn’t installed on this Mac.", to: value)
-                return
-            }
-            submitting = true
-            defer { submitting = false }
-            do {
-                _ = try await NSWorkspace.shared.open([browser.url], withApplicationAt: chrome,
-                                                       configuration: NSWorkspace.OpenConfiguration())
-                addReply(browser.response, to: value)
-            } catch {
-                addReply("I couldn’t open that page in Chrome.", to: value)
-            }
+        if let value, let plan = DesktopCommand.plan(value, site: desktop.recentSite) {
+            await runDesktop(plan, as: value, utterance: utterance)
             if command == typedCommand { typedCommand = "" }
             return
         }
@@ -189,10 +224,13 @@ private final class BuddyModel: ObservableObject {
         defer { submitting = false }
         do {
             let data = try JSONEncoder().encode(QueueRequest(mode: mode, site: site, command: value,
-                                                             speechLanguage: speechLanguage, useCurrentTab: true,
+                                                             spoken: spoken, useCurrentTab: !localOnly, localOnly: localOnly,
                                                              history: Array(conversation.suffix(8))))
             let updated = try await request(mode == nil ? "command" : "queue", data: data)
-            if updated.stage == "chat", let value {
+            if updated.stage == "desktop", let value, let selection = updated.desktopCommand,
+               let action = DesktopCommand.modelSelection(selection) {
+                addReply(await desktop.run([action], localOnly: localOnly, musicStreaming: allowMusicStreaming), to: value)
+            } else if updated.stage == "chat", let value {
                 addReply(updated.message, to: value)
             } else {
                 update(updated, acknowledged: true)
@@ -201,6 +239,60 @@ private final class BuddyModel: ObservableObject {
         } catch {
             self.error = error.localizedDescription
             onReply?("I couldn’t start that request. Open Kidrah to see what happened.")
+        }
+    }
+
+    func openEarly(_ app: String, utterance: UUID) {
+        guard !submitting else { return }
+        earlyOpening = (utterance, app, Task {
+            await desktop.openEarly(app)
+        })
+    }
+
+    private func runDesktop(_ plan: [DesktopCommand], as input: String, utterance: UUID? = nil) async {
+        submitting = true
+        error = nil
+        defer { submitting = false }
+        if let opening = earlyOpening, opening.id == utterance {
+            earlyOpening = nil
+            let message = await opening.task.value
+            if let message, case .open(let name) = plan.first, name.lowercased() == opening.name {
+                guard desktop.remainsFrontmost(opening.name) else {
+                    addReply(message + " Focus changed before the rest of the command could run.", to: input)
+                    return
+                }
+                let rest = await desktop.run(Array(plan.dropFirst()), localOnly: localOnly, musicStreaming: allowMusicStreaming)
+                addReply(rest.isEmpty ? message : message + " " + rest, to: input)
+                return
+            }
+        }
+        addReply(await desktop.run(plan, localOnly: localOnly, musicStreaming: allowMusicStreaming), to: input)
+    }
+
+    private func handleLocalDictation(_ literal: String, as input: String) async {
+        pendingTyping = PendingTyping(text: literal, recipient: nil, target: nil)
+        await runDesktop([.type(literal)], as: input)
+    }
+
+    func setExternalDestinations(_ allowed: Bool) async {
+        guard !submitting else { return }
+        allowExternalDestinations = allowed
+        guard !allowed else { return }
+        submitting = true
+        queueRevision += 1
+        defer { submitting = false }
+        if let updated = try? await request("private", data: Data("{}".utf8)) {
+            update(updated)
+        }
+    }
+
+    func saveDraftLocally() {
+        guard let pendingTyping else { return }
+        do {
+            try DesktopControl.writePrivateDraft(pendingTyping.text)
+            addReply("Saved your draft in Kidrah’s local data folder.", to: "Save draft")
+        } catch {
+            self.error = "I couldn’t save a local draft."
         }
     }
 
@@ -243,7 +335,7 @@ private final class BuddyModel: ObservableObject {
             if let reply = answer.draft, let recipient = answer.recipient {
                 let sameWindow = target?.app.processIdentifier == sessionPID && sessionPID != nil &&
                     target?.windowTitle == sessionTitle && sessionTitle != nil
-                pendingTyping = PendingTyping(text: romanizedHindi(reply), recipient: recipient, target: sameWindow ? target : nil)
+                pendingTyping = PendingTyping(text: reply, recipient: recipient, target: sameWindow ? target : nil)
             }
             addReply(answer.message, to: input)
         } catch {
@@ -252,7 +344,7 @@ private final class BuddyModel: ObservableObject {
     }
 
     func typePending(as input: String = "Type pending text") async {
-        guard !submitting, let pendingTyping, pendingTyping.recipient == nil else { return }
+        guard !submitting, !localOnly, let pendingTyping, pendingTyping.recipient == nil else { return }
         submitting = true
         error = nil
         defer { submitting = false }
@@ -274,6 +366,7 @@ private final class BuddyModel: ObservableObject {
     }
 
     func prepareTypingTest() {
+        guard !localOnly else { return }
         guard AXIsProcessTrusted() else {
             typingTestStatus = TypingFailure.permission.rawValue
             return
@@ -304,7 +397,7 @@ private final class BuddyModel: ObservableObject {
     }
 
     func insertDraft() async {
-        guard !submitting, let pendingTyping, let target = pendingTyping.target else { return }
+        guard !submitting, !localOnly, let pendingTyping, let target = pendingTyping.target else { return }
         submitting = true
         error = nil
         defer { submitting = false }
@@ -318,7 +411,7 @@ private final class BuddyModel: ObservableObject {
     }
 
     func copyDraft() {
-        guard let pendingTyping else { return }
+        guard !localOnly, let pendingTyping else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(pendingTyping.text, forType: .string)
     }
@@ -327,7 +420,7 @@ private final class BuddyModel: ObservableObject {
 
     private func addReply(_ message: String, to input: String) {
         conversation.append(ChatMessage(role: "user", content: input))
-        conversation.append(ChatMessage(role: "assistant", content: romanizedHindi(message)))
+        conversation.append(ChatMessage(role: "assistant", content: message))
         if conversation.count > 40 { conversation.removeFirst(conversation.count - 40) }
         onReply?(message)
     }
@@ -434,7 +527,7 @@ private struct BuddyView: View {
 
     private var header: some View {
         HStack(spacing: 12) {
-            KidrahCharacter(mood: mood, micOn: wake.enabled, musicPlaying: music.playing)
+            KidrahCharacter(mood: avatarMood, micOn: wake.visibleMicrophoneActivity.capturesAudio, musicPlaying: music.playing, unhinged: model.unhingedLook)
                 .frame(width: 42, height: 42)
                 .background(teal.opacity(0.10), in: RoundedRectangle(cornerRadius: 13))
                 .overlay { RoundedRectangle(cornerRadius: 13).strokeBorder(teal.opacity(0.16)) }
@@ -460,13 +553,14 @@ private struct BuddyView: View {
         }
     }
 
+    private var avatarMood: KidrahMood {
+        mood == .listening && !wake.avatarIsListening ? .calm : mood
+    }
+
     private var statusLabel: String {
-        if voice.speaking { return "Speaking" }
-        if wake.interrupting { return "Listening to you…" }
-        if model.submitting { return "Thinking" }
+        if voice.speaking { return "Speaking · mic paused" }
         if wake.needsMicrophonePermission { return "Mic permission needed" }
-        if model.state.stage == "offline" { return "Service unavailable" }
-        return wake.enabled ? "Listening on-device" : "On-device · Mic off"
+        return wake.visibleMicrophoneActivity.label
     }
 
     private var statusColor: Color {
@@ -543,8 +637,9 @@ private struct BuddyView: View {
                                                      center: .center, startRadius: 0, endRadius: 70))
                             .frame(width: 145, height: 145)
                         Button(action: play) {
-                            KidrahCharacter(face: mood == .calm ? .happy : KidrahFace(mood: mood),
-                                            pose: .standing, gaze: CGPoint(x: -0.15, y: 0.1), micOn: wake.enabled)
+                            KidrahCharacter(face: KidrahFace(mood: avatarMood),
+                                            pose: .standing, gaze: CGPoint(x: -0.15, y: 0.1), micOn: wake.visibleMicrophoneActivity.capturesAudio,
+                                            musicPlaying: music.playing, unhinged: model.unhingedLook)
                                 .frame(width: 140, height: 145)
                                 .contentShape(Circle())
                         }
@@ -582,12 +677,16 @@ private struct BuddyView: View {
                     Text(pending.recipient.map { "Draft for " + $0 } ?? "Text to insert").font(.headline)
                     Text(pending.text).textSelection(.enabled)
                     HStack {
-                        if let target = pending.target {
+                        if !model.localOnly, let target = pending.target {
                             Button("Insert in " + (target.app.localizedName ?? "app")) { Task { await model.insertDraft() } }
-                        } else if pending.recipient == nil && !AXIsProcessTrusted() {
+                        } else if !model.localOnly && pending.recipient == nil && !AXIsProcessTrusted() {
                             Button("Enable typing", action: TypingTarget.requestAccess)
                         }
-                        Button("Copy", action: model.copyDraft)
+                        if model.localOnly {
+                            Button("Save locally", action: model.saveDraftLocally)
+                        } else {
+                            Button("Copy", action: model.copyDraft)
+                        }
                         Button("Dismiss", action: model.discardDraft)
                     }
                     .buttonStyle(.bordered)
@@ -682,8 +781,8 @@ private struct BuddyView: View {
                     Button("Sample form", action: model.demo)
                 }
                 .disabled(model.submitting || model.state.stage == "running")
-                Toggle("Use another site", isOn: $model.editingSite)
-                if model.editingSite {
+                Toggle("Use another site", isOn: $model.editingSite).disabled(model.localOnly)
+                if model.editingSite && !model.localOnly {
                     TextField("Active tab or an HTTPS URL", text: $model.site).accessibilityLabel("Allowed site origin")
                 }
                 Button("Edit profile", action: model.editProfile)
@@ -804,25 +903,59 @@ private struct BuddyView: View {
     private var settings: some View {
         VStack(alignment: .leading, spacing: 12) {
             card {
+                cardTitle("Appearance", symbol: "sparkles")
+                Toggle("Unhinged mode", isOn: $model.unhingedLook)
+                    .help("Wear the devil costume")
+            }
+            card {
                 cardTitle("Voice & listening", symbol: "waveform")
                 Button { voice.refreshVoices(); showsVoices.toggle() } label: {
                     Label("Choose K’s voice", systemImage: "waveform")
                 }
                 .accessibilityLabel("Voice options")
                 .popover(isPresented: $showsVoices, arrowEdge: .leading) { voiceOptions }
-                Text("Speech language").font(.caption.weight(.medium)).foregroundStyle(dimText)
-                Picker("Speech language", selection: Binding(get: { wake.language }, set: { wake.selectLanguage($0) })) {
-                    ForEach(WakeLanguage.allCases) { option in Text(option.rawValue).tag(option) }
+                Picker("Speech engine", selection: Binding(get: { wake.speechEngine }, set: { wake.selectSpeechEngine($0) })) {
+                    ForEach(SpeechEngine.allCases) { option in Text(option.rawValue).tag(option) }
                 }
-                .pickerStyle(.segmented).labelsHidden()
-                if let status = wake.status { Text(status).font(.caption).foregroundStyle(dimText) }
+                .pickerStyle(.menu)
+                Text("English · \(wake.speechEngineLabel)")
+                    .font(.caption).foregroundStyle(dimText)
+                Picker("Microphone", selection: Binding(get: { wake.microphoneID }, set: { wake.selectMicrophone($0) })) {
+                    Text("System default").tag("")
+                    ForEach(wake.availableMicrophones) { microphone in Text(microphone.name).tag(microphone.id) }
+                    if !wake.microphoneID.isEmpty, !wake.availableMicrophones.contains(where: { $0.id == wake.microphoneID }) {
+                        Text("Selected microphone unavailable").tag(wake.microphoneID)
+                    }
+                }
+                .onAppear { wake.refreshMicrophones() }
+                Text(wake.visibleMicrophoneActivity.label).font(.caption.weight(.medium))
+                if let status = wake.status, !status.hasPrefix("Listening for") {
+                    Text(status).font(.caption).foregroundStyle(dimText)
+                }
+                if let heard = wake.lastHeard {
+                    Text("Last heard: \(heard)").font(.caption).foregroundStyle(dimText).lineLimit(2)
+                }
                 Button("Listen now", action: wake.listenNow)
+                Text("Say “K” and your request. If you pause after “K,” wait for “Heard K · speak now.”")
+                    .font(.caption).foregroundStyle(dimText)
                 if wake.needsMicrophonePermission {
                     Button("Open Microphone Settings", action: wake.openMicrophoneSettings)
                 }
             }
             card {
                 cardTitle("Desktop access", symbol: "lock.shield")
+                Toggle("Allow external destinations", isOn: Binding(
+                    get: { model.allowExternalDestinations },
+                    set: { allowed in Task { await model.setExternalDestinations(allowed) } }
+                ))
+                .disabled(model.submitting)
+                Text(model.localOnly
+                    ? "Local only. Dictation stays in Kidrah. Form tools use the sample form."
+                    : "Websites and other apps may transmit data they receive. This permission resets when Kidrah closes.")
+                    .font(.caption).foregroundStyle(dimText)
+                Toggle("Allow music streaming", isOn: $model.allowMusicStreaming)
+                    .disabled(model.submitting)
+                    .help("Send only the requested song and artist to the music service.")
                 Toggle("Share screen or window", isOn: Binding(get: { screenReactions.enabled },
                                                                set: { _ in screenReactions.toggle() }))
                     .help("Choose which window or display to share with Kidrah")
@@ -850,7 +983,7 @@ private struct BuddyView: View {
                 if trusted {
                     Text("Click a text field and say “K, type this: hello.” Test typing in TextEdit without the microphone.")
                         .foregroundStyle(dimText)
-                    Button("Test in TextEdit", action: model.prepareTypingTest).disabled(model.submitting)
+                    Button("Test in TextEdit", action: model.prepareTypingTest).disabled(model.submitting || model.localOnly)
                 } else {
                     Text("In Privacy & Security → \(TypingTarget.permissionPaneName), turn on Kidrah. If it already shows on, remove that entry and add Kidrah from Applications again.")
                         .foregroundStyle(dimText)
@@ -1077,6 +1210,34 @@ private struct FloatingKidrah: View {
     let greet: () -> Void
     let reset: () -> Void
 
+    private var microphoneBadge: some View {
+        let activity = wake.visibleMicrophoneActivity
+        let symbol: String = switch activity {
+        case .off: "mic.slash"
+        case .paused: "pause.fill"
+        case .unavailable: "exclamationmark.circle"
+        case .heard, .armed: "checkmark.circle.fill"
+        case .missed: "mic.badge.xmark"
+        case .held, .checking: "waveform"
+        default: "mic.fill"
+        }
+        let tint: Color = switch activity {
+        case .paused, .unavailable, .missed: .orange
+        case .off: .white.opacity(0.8)
+        default: .mint
+        }
+        return Label(activity.label, systemImage: symbol)
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(tint)
+            .lineLimit(1)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(Color(red: 0.09, green: 0.13, blue: 0.15), in: Capsule())
+            .overlay { Capsule().strokeBorder(.white.opacity(0.20), lineWidth: 1) }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
     var body: some View {
         let mood = model.state.mood(
             working: model.submitting, listening: wake.enabled,
@@ -1086,20 +1247,19 @@ private struct FloatingKidrah: View {
         let passive: KidrahFace = switch screenReactions.cue {
         case .success: .happy
         case .problem: .concerned
-        case nil: motion.ambientFace == .ready && wake.enabled ? .listening : motion.ambientFace
+        case nil: motion.ambientFace
         }
         let face: KidrahFace = voice.speaking ? .speaking
-            : wake.interrupting || motion.pose == .walking ? .listening
+            : wake.avatarIsListening || motion.pose == .walking ? .listening
             : motion.pose == .carried || motion.ambientFace == .delighted ? .delighted
             : motion.preview ?? (ambient && music.playing ? .grooving
             : ambient && skills.focus?.end != nil ? .focused
             : ambient ? passive : KidrahFace(mood: mood))
-        let dancing = face == .grooving || music.playing && motion.pose != .walking &&
-            ![.sleepy, .sipping, .bubbles, .bashful, .wink].contains(face)
+        let dancing = face == .grooving
         let pose: KidrahPose = face == .sleepy ? .sleeping : face == .sipping ? .sitting : motion.pose
         Button(action: open) {
-            KidrahCharacter(face: face, pose: pose, gaze: motion.gaze, micOn: wake.enabled,
-                            musicPlaying: dancing, groove: music.bounce)
+            KidrahCharacter(face: face, pose: pose, gaze: motion.gaze, micOn: wake.visibleMicrophoneActivity.capturesAudio,
+                            musicPlaying: dancing, groove: music.bounce, unhinged: model.unhingedLook)
                 .frame(width: DesktopPlacement.characterSize.width, height: DesktopPlacement.characterSize.height)
                 .overlay(alignment: .top) {
                     if let caption = voice.caption {
@@ -1115,6 +1275,9 @@ private struct FloatingKidrah: View {
                             .allowsHitTesting(false)
                     }
                 }
+                .overlay(alignment: .bottom) {
+                    microphoneBadge.padding(.bottom, 3)
+                }
                 .contentShape(Rectangle().inset(by: 12))
         }
         .buttonStyle(.plain)
@@ -1124,21 +1287,18 @@ private struct FloatingKidrah: View {
                 .onEnded { drop($0.location) }
         )
         .contextMenu {
-            if voice.speaking { Button("Stop speaking", action: wake.interruptManually) }
+            if voice.speaking { Button("Stop speaking", action: voice.stop) }
             Button("Say hello", action: greet)
+            Toggle("Unhinged mode", isOn: $model.unhingedLook)
             ForEach(KidrahPlay.allCases, id: \.self) { action in
                 Button(action.rawValue) { motion.preview(action.face) }
             }
             Button("Return to corner", action: reset)
         }
         .accessibilityLabel("Open Kidrah")
-        .accessibilityValue("\(face.rawValue.capitalized), \(pose.rawValue)\(dancing ? ", wearing headphones" : "")")
+        .accessibilityValue("\(KidrahAvatar.select(face: face, pose: pose, musicPlaying: dancing, unhinged: model.unhingedLook).name), \(pose.rawValue), \(wake.visibleMicrophoneActivity.label)")
         .help("Click to open. Drag to move.")
     }
-}
-
-private final class BuddyPanel: NSPanel {
-    override var canBecomeKey: Bool { true }
 }
 
 @MainActor
@@ -1148,6 +1308,7 @@ private final class BuddyApp: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private let service = LocalCompanionService()
     private var menuItem: NSStatusItem?
     private var listenHotKey: EventHotKeyRef?
+    private var pushToTalkKey: EventHotKeyRef?
     private var listenHotKeyHandler: EventHandlerRef?
     private let wake = WakeListener()
     private let voice = KidrahVoice()
@@ -1194,19 +1355,11 @@ private final class BuddyApp: NSObject, NSApplicationDelegate, NSWindowDelegate,
         model.skills.onAlert = announce
         model.skills.onChoice = { [weak motion] in motion?.play() }
         voice.onPlaybackChange = { [weak wake] speaking in wake?.setPausedForReply(speaking) }
-        wake.onInterrupt = { [weak voice] in voice?.stop() }
-        wake.onWake = { [weak self] command, calledByName, speechLanguage in
+        wake.previewOpening = DesktopCommand.earlyOpening
+        wake.onEarlyOpen = { [weak model] app, id in model?.openEarly(app, utterance: id) }
+        wake.onWake = { [weak self] command, id in
             guard let self else { return }
-            if command.isEmpty {
-                wake.expectFollowUp()
-                voice.signalWake(standalone: true)
-            } else {
-                if calledByName { voice.signalWake() }
-                Task {
-                    await model.queue(command: command, speechLanguage: speechLanguage, spoken: true)
-                    wake.expectFollowUp()
-                }
-            }
+            Task { await model.queue(command: command, spoken: true, utterance: id) }
         }
         motion.restore()
         if UserDefaults.standard.bool(forKey: "kidrahPanelExpanded") { showPanel() }
@@ -1222,7 +1375,7 @@ private final class BuddyApp: NSObject, NSApplicationDelegate, NSWindowDelegate,
                     if motion.isCarrying && NSEvent.pressedMouseButtons & 1 == 0 {
                         motion.release(at: CGPoint(x: motion.frame.midX, y: motion.frame.midY))
                     }
-                    motion.tick(pointer: pointer, lively: wake.interrupting || voice.speaking || model.submitting ||
+                    motion.tick(pointer: pointer, lively: voice.speaking || model.submitting ||
                                 model.state.stage == "running" || model.state.stage == "queued" ||
                                 screenReactions.cue != nil || music.playing || model.skills.focus?.end != nil)
                     applyCharacterFrame()
@@ -1246,6 +1399,7 @@ private final class BuddyApp: NSObject, NSApplicationDelegate, NSWindowDelegate,
 
     func applicationWillTerminate(_ notification: Notification) {
         if let listenHotKey { UnregisterEventHotKey(listenHotKey) }
+        if let pushToTalkKey { UnregisterEventHotKey(pushToTalkKey) }
         if let listenHotKeyHandler { RemoveEventHandler(listenHotKeyHandler) }
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         if expanded { savePanelPosition() }
@@ -1282,16 +1436,33 @@ private final class BuddyApp: NSObject, NSApplicationDelegate, NSWindowDelegate,
     }
 
     private func installListenHotKey() {
-        var event = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        let status = InstallEventHandler(GetApplicationEventTarget(), { _, _, context in
-            guard let context else { return OSStatus(eventNotHandledErr) }
+        let events = [kEventHotKeyPressed, kEventHotKeyReleased].map {
+            EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32($0))
+        }
+        let status = InstallEventHandler(GetApplicationEventTarget(), { _, event, context in
+            guard let context, let event else { return OSStatus(eventNotHandledErr) }
+            var hotKey = EventHotKeyID()
+            guard GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+                                    nil, MemoryLayout<EventHotKeyID>.size, nil, &hotKey) == noErr,
+                  hotKey.signature == 0x4B445248 else { return OSStatus(eventNotHandledErr) }
             let buddy = Unmanaged<BuddyApp>.fromOpaque(context).takeUnretainedValue()
-            Task { @MainActor in buddy.listenFromMenu() }
+            let pressed = GetEventKind(event) == kEventHotKeyPressed
+            let identifier = hotKey.id
+            Task { @MainActor in
+                if identifier == 1, pressed { buddy.listenFromMenu() }
+                if identifier == 2 {
+                    if pressed { buddy.wake.beginPushToTalk() }
+                    else { buddy.wake.endPushToTalk() }
+                }
+            }
             return noErr
-        }, 1, &event, Unmanaged.passUnretained(self).toOpaque(), &listenHotKeyHandler)
+        }, events.count, events, Unmanaged.passUnretained(self).toOpaque(), &listenHotKeyHandler)
         guard status == noErr else { return }
         let id = EventHotKeyID(signature: 0x4B445248, id: 1)
         RegisterEventHotKey(UInt32(kVK_ANSI_K), UInt32(optionKey), id, GetApplicationEventTarget(), 0, &listenHotKey)
+        let held = EventHotKeyID(signature: 0x4B445248, id: 2)
+        RegisterEventHotKey(UInt32(kVK_ANSI_K), UInt32(controlKey | optionKey), held,
+                            GetApplicationEventTarget(), 0, &pushToTalkKey)
     }
 
     @objc private func openFromMenu() { showPanel() }
@@ -1310,7 +1481,7 @@ private final class BuddyApp: NSObject, NSApplicationDelegate, NSWindowDelegate,
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         guard menuItem.action == #selector(typeFromMenu) else { return true }
-        return !model.submitting && model.pendingTyping.map { $0.recipient == nil } == true
+        return !model.submitting && !model.localOnly && model.pendingTyping.map { $0.recipient == nil } == true
     }
 
     private func showPanel() {
@@ -1357,7 +1528,7 @@ private final class BuddyApp: NSObject, NSApplicationDelegate, NSWindowDelegate,
             skills: model.skills,
             open: { [weak self] in
                 guard let self else { return }
-                if voice.speaking && wake.enabled { wake.interruptManually() }
+                if voice.speaking && wake.enabled { voice.stop() }
                 else { showPanel() }
             },
             move: { [weak self] location, start in
@@ -1409,6 +1580,21 @@ private final class BuddyApp: NSObject, NSApplicationDelegate, NSWindowDelegate,
 @main
 private enum Launcher {
     static func main() {
+        let arguments = CommandLine.arguments.dropFirst()
+        if arguments.contains("--list-devices") {
+            for device in VoiceInput.devices() { print(device.name) }
+            return
+        }
+        if arguments.contains("--dry-run"), let index = arguments.firstIndex(of: "--text"),
+           arguments.indices.contains(arguments.index(after: index)) {
+            let command = arguments[arguments.index(after: index)]
+            if let plan = DesktopCommand.plan(command) {
+                for action in plan { print(action) }
+            } else {
+                print("No built-in desktop action matched.")
+            }
+            return
+        }
         let app = NSApplication.shared
         let delegate = BuddyApp()
         app.setActivationPolicy(.accessory)

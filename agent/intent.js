@@ -9,9 +9,6 @@ export async function resolveIntent(command, fetcher = fetch) {
   if (requestsExternalAction.test(text) || declinesAction.test(text)) {
     return { intent: 'unsupported', source: 'command rules' };
   }
-  if (/^(?:please\s+)?(?:yeh?\s+|is\s+|ye\s+)?(?:form|फ़ॉर्म|फॉर्म)\s+(?:ko\s+)?(?:bhar\s*(?:do|de)|भर\s*(?:दो|दे))[.!?।]?$/i.test(text)) {
-    return { intent: 'fill', source: 'command rules' };
-  }
   const fallback = () => {
     const suggest = /^(what (should|do) i (put|enter|write)( in (this|the) form| here)?|suggest( answers| values)?( for (this|the) form)?)$/;
     const fill = /^(fill( in| out)? (it|this|the form|this form)( for me)?|autofill( this form)?)$/;

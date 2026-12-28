@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-mkdir -p .build/cache
-export CLANG_MODULE_CACHE_PATH="$PWD/.build/cache"
-swift_flags=(-swift-version 6 -parse-as-library -module-cache-path "$PWD/.build/cache")
+# Clang embeds absolute module paths in precompiled headers.
+module_cache="$PWD/.build/cache/$(printf '%s' "$PWD" | cksum | cut -d' ' -f1)"
+mkdir -p "$module_cache"
+export CLANG_MODULE_CACHE_PATH="$module_cache"
+swift_flags=(-swift-version 6 -parse-as-library -module-cache-path "$module_cache")
 whisper_build_object="$PWD/.build/WhisperBridge-test.o"
 source scripts/whisper-build-flags.sh
 swiftc "${swift_flags[@]}" -o .build/evaluate-wake mac/WakeListener.swift mac/EnglishSpeech.swift mac/OfflineSpeech.swift mac/ParakeetSpeech.swift mac/VoiceInput.swift mac/KidrahWorkspace.swift scripts/evaluate-wake.swift "${whisper_flags[@]}"

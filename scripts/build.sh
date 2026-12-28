@@ -2,7 +2,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 node scripts/train.mjs
-mkdir -p .build/extension/agent .build/cache
+# Clang embeds absolute module paths in precompiled headers.
+module_cache="$PWD/.build/cache/$(printf '%s' "$PWD" | cksum | cut -d' ' -f1)"
+mkdir -p .build/extension/agent "$module_cache"
 cp chrome/*.js chrome/manifest.json .build/extension/
 cp agent/model.js agent/run.js .build/extension/agent/
 cp .build/model.json .build/extension/
@@ -27,7 +29,7 @@ cp mac/Resources/AppIcon.icns mac/Resources/KidrahAvatars.png "$bundle/Contents/
 printf '%s' "$PWD" > "$bundle/Contents/Resources/WorkspacePath.txt"
 whisper_build_object="$stage/WhisperBridge.o"
 source scripts/whisper-build-flags.sh
-CLANG_MODULE_CACHE_PATH="$PWD/.build/cache" swiftc -module-cache-path "$PWD/.build/cache" \
+CLANG_MODULE_CACHE_PATH="$module_cache" swiftc -O -module-cache-path "$module_cache" \
   -target "$(uname -m)-apple-macos15.0" -swift-version 6 -parse-as-library -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "$bundle/Contents/Info.plist" -o "$bundle/Contents/MacOS/Kidrah" mac/*.swift "${whisper_flags[@]}"
 codesign --force --sign "${KIDRAH_SIGNING_IDENTITY:--}" "$bundle"
 ditto --noextattr "$bundle" .build/Kidrah.app

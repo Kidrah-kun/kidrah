@@ -7,6 +7,9 @@ enum DesktopEvaluation {
     @MainActor
     static func main() async {
         let cases: [(String, [DesktopCommand]?)] = [
+            ("Could you please turn the volume down?", [.volume(.down)]),
+            ("Please, resume playback.", [.media(.resume, nil)]),
+            ("Can you please type Hello and open Finder", [.type("Hello and open Finder")]),
             ("Open Calculator", [.open("Calculator")]),
             ("open my downloads", [.folder(.downloads)]),
             ("Open Kidrah Music", [.folder(.musicLibrary)]),

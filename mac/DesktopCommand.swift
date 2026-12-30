@@ -47,8 +47,14 @@ enum DesktopCommand: Equatable {
         }
     }
 
+    private static func requestBody(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: #"(?i)^(?:(?:can|could|would) you\s+(?:please[, ]+)?|please[, ]+)"#,
+                                  with: "", options: .regularExpression)
+    }
+
     static func plan(_ raw: String, site: String? = nil) -> [Self]? {
-        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = requestBody(raw)
         guard !text.isEmpty, text.count <= 1_500 else { return nil }
         if case .type(let literal) = ScreenCommand.parse(text) { return [.type(literal)] }
         if let communication = CommunicationCommand.parse(text) { return [.communication(communication)] }
@@ -82,8 +88,7 @@ enum DesktopCommand: Equatable {
     private static func parse(_ raw: String, site: String?) -> Self? {
         let raw = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if case .type(let literal) = ScreenCommand.parse(raw) { return .type(literal) }
-        let text = raw.replacingOccurrences(of: #"(?i)^(?:please\s+|(?:can|could|would) you\s+)"#, with: "", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = requestBody(raw)
         let key = text.lowercased().trimmingCharacters(in: .punctuationCharacters.union(.whitespacesAndNewlines))
         switch key {
         case "open my draft", "open local draft", "open kidrah draft": return .openDraft
@@ -94,18 +99,18 @@ enum DesktopCommand: Equatable {
         case "sleep display", "sleep the display", "turn off the display": return .sleepDisplay
         case "show desktop", "show the desktop": return .showDesktop
         case "empty trash", "empty the trash": return .emptyTrash
-        case "volume up", "turn it up", "louder", "volume badhao": return .volume(.up)
-        case "volume down", "turn it down", "quieter": return .volume(.down)
+        case "volume up", "turn it up", "turn up the volume", "turn the volume up", "raise the volume", "louder", "volume badhao": return .volume(.up)
+        case "volume down", "turn it down", "turn down the volume", "turn the volume down", "lower the volume", "quieter": return .volume(.down)
         case "mute", "mute volume", "mute the volume", "mute speakers": return .volume(.mute)
         case "unmute", "unmute volume", "unmute the volume", "unmute speakers": return .volume(.unmute)
         case "maximum volume", "max volume": return .volume(.set(100))
         case "half volume": return .volume(.set(50))
-        case "pause", "pause it", "pause music", "pause the music", "pause the video": return .media(.pause, nil)
-        case "resume", "resume music", "resume the music", "resume the video", "unpause", "unpause music",
+        case "pause", "pause it", "pause music", "pause playback", "pause the music", "pause the video": return .media(.pause, nil)
+        case "resume", "resume music", "resume playback", "resume the music", "resume the video", "unpause", "unpause music",
              "unpause it", "unpause the music", "unpause the video", "continue playing", "continue playing music": return .media(.resume, nil)
         case "play music", "play some music", "play a song": return .media(.resume, nil)
         case "play", "play pause", "play/pause", "toggle playback": return .media(.toggle, nil)
-        case "next song", "next track", "skip song", "skip this song", "next video": return .media(.next, nil)
+        case "next song", "next track", "skip song", "skip this track", "skip to the next song", "skip this song", "next video": return .media(.next, nil)
         case "previous song", "previous track", "previous video": return .media(.previous, nil)
         case "send", "send it", "send the text", "submit", "submit it", "bhej do",
              "mute me", "unmute me", "deafen", "undeafen", "leave the call", "hang up":

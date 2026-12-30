@@ -8,7 +8,7 @@ enum ScreenCommand: Equatable {
     case type(String)
 
     static func parse(_ command: String) -> ScreenCommand? {
-        if let prefix = command.range(of: #"(?i)^(?:please\s+)?(?:type\s+this(?:\s+for\s+me)?|type)(?:\s*[:,.：–—-]\s*|\s+)"#, options: .regularExpression) {
+        if let prefix = command.range(of: #"(?i)^(?:(?:can|could|would) you\s+)?(?:please[, ]+)?(?:type\s+this(?:\s+for\s+me)?|type)(?:\s*[:,.：–—-]\s*|\s+)"#, options: .regularExpression) {
             let literal = String(command[prefix.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
             return literal.isEmpty ? nil : .type(literal)
         }

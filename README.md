@@ -1,6 +1,19 @@
 # Kidrah
 
-A local macOS assistant that inspects the Chrome form you choose, suggests answers from your profile, or fills the fields it can verify. Its tool trace shows how it maps a field, writes the value, and checks the page again.
+A macOS desktop companion with on-device speech recognition, a 3D character and a Chrome extension for assisted form filling. Speak a request or type it in the panel, then inspect the actions Kidrah took.
+
+## Engineering overview
+
+| Workflow | Where to start |
+| --- | --- |
+| Capture a request, detect pauses and recognize the wake name | [WakeListener](mac/WakeListener.swift), [VoiceInput](mac/VoiceInput.swift) and [OfflineSpeech](mac/OfflineSpeech.swift) |
+| Parse desktop actions and keep dictated text intact | [DesktopCommand](mac/DesktopCommand.swift) and [ScreenCommands](mac/ScreenCommands.swift) |
+| Match form labels and verify field updates | [Classifier](agent/model.js), [workflow](agent/run.js) and [Chrome adapter](chrome/fields.js) |
+| Animate the desktop character | [Character rig](mac/KidrahRig.swift) |
+
+For a local check without browser setup, run `npm run train` followed by `npm run eval` with Node.js 22 or later. On macOS, `npm run test:mac` also exercises voice capture logic, command routing and character rendering.
+
+[Setup](#run-the-demo) · [Voice input](#wake-kidrah) · [Desktop commands](#desktop-commands) · [Chrome](#chrome-commands) · [Evaluation](#model-and-evaluation)
 
 ## Run the demo
 
@@ -38,6 +51,13 @@ Say **“K, [request]”** in one utterance, or say **“K”**, wait for **Hear
 
 Hands-free listening uses a local Silero speech filter to screen out non-speech audio before transcription. Kidrah can end a recognized short command after 250 ms of silence and start opening a supported local app when consecutive partial transcripts agree. Longer requests still get time to finish. Kidrah keeps microphone audio and transcripts on the Mac.
 
+### Microphone selection and hold to talk
+
+Use **Control–Option–K** to hold to talk while the microphone is enabled. The **Microphone** picker defaults to **Automatic · Avoid Bluetooth**. It follows a non-Bluetooth default mic or uses the built-in mic or a USB mic. If only a Bluetooth mic is available, select it explicitly. Using a headset mic can lower playback quality and volume. Kidrah leaves the system input, output and volume settings alone during capture.
+
+For an idle mic between requests, enable **Hold to talk only** with listening turned on. Hold **Control–Option–K**, say “K” and your request together, then release. Turn this setting off to resume hands-free listening.
+
+**Parakeet (EN)** is an optional local English speech mode. Run `npm run speech:parakeet` on Apple Silicon once to download its Python dependencies and the 2.47 GB model, then choose **Parakeet (EN)** in the speech picker. Inference uses a warm, offline worker, receives audio over a local process pipe, and falls back to local Whisper when the worker cannot decode.
 
 A newly rebuilt ad hoc app can require a fresh macOS microphone grant. If you have an Apple code-signing identity, build with the same `KIDRAH_SIGNING_IDENTITY` across updates to keep a stable macOS app identity.
 
@@ -55,11 +75,7 @@ Say **“K, pause music”** or **“K, unpause”** to control an open player. 
 
 Say **“K, open Kidrah Music”** to find the local music folder. Put audio files there and say **“K, play [file name without its extension],” “K, pause,”** or **“K, next track.”** This player reads local files. Say **“K, type this: buy milk”** to save a private draft, then **“K, open my draft”** to locate it in Finder. Kidrah replaces that draft on the next dictation. Notes, checklists, and any profile you edit from Kidrah also use the app’s local data folder. Existing project copies are left in place during migration.
 
-Simple desktop commands run without a model call. The existing local Ollama model can match a few flexible phrases to fixed scroll, volume, and playback actions. A compound request such as **“K, open Finder and then open downloads”** runs in order. Supported local apps can open early when consecutive partial transcriptions agree. Use **Control–Option–K** to hold to talk while the microphone is enabled. The **Microphone** picker defaults to **Automatic · Avoid Bluetooth**. It follows a non-Bluetooth default mic or uses the built-in mic or a USB mic. If only a Bluetooth mic is available, select it explicitly. Using a headset mic can lower playback quality and volume. Kidrah leaves the system input, output and volume settings alone during capture.
-
-For an idle mic between requests, enable **Hold to talk only** with listening turned on. Hold **Control–Option–K**, say “K” and your request together, then release. Turn this setting off to resume hands-free listening.
-
-**Parakeet (EN)** is an optional local English speech mode. Run `npm run speech:parakeet` on Apple Silicon once to download its Python dependencies and the 2.47 GB model, then choose **Parakeet (EN)** in the speech picker. Inference uses a warm, offline worker, receives audio over a local process pipe, and falls back to local Whisper when the worker cannot decode.
+Simple desktop commands run without a model call. The existing local Ollama model can match a few flexible phrases to fixed scroll, volume, and playback actions. A compound request such as **“K, open Finder and then open downloads”** runs in order. Supported local apps can open early when consecutive partial transcriptions agree.
 
 The app starts in **local-only mode** every time. It limits form tools to the local sample and keeps dictation and drafts inside Kidrah. You can explicitly enable **Allow external destinations** for the session to use web navigation, browser and external-app controls, real Chrome forms, or typing into other apps. Those destinations may send their own network requests. Speech, model inference, and screen analysis still use the device. Kidrah’s direct integrations run through the destination app. Spotify catalog requests use Spotify’s own API with your credentials. Kidrah does not use Alfred’s decision service or other hosted transcription or voice services. Form submission remains manual. Local-only mode controls Kidrah’s own actions rather than the Mac’s network connection.
 
@@ -98,6 +114,12 @@ For forms, connect a Chrome tab once by clicking the extension. A **K** badge ma
 
 Choose **Share screen or window** and select the window you want K to see. After the first frame arrives, say **“What’s on my screen?”** or **“Who am I messaging?”** The local vision model, installed with `npm run model:vision`, can use both the image and visible text. It can only identify a recipient if the shared chat header is readable.
 
+Ask **“Continue this chat”** or click **Draft a reply** with recent messages and the recipient visible. K uses visible outgoing messages as a style reference and shows a draft. You decide whether to copy it or insert it and send it yourself.
+
+For direct typing into another app, enable **Allow external destinations** for the session, then open **Settings → Keyboard typing → Open Privacy & Security** and allow the installed Kidrah app under macOS **Accessibility** (called **Device Control and Data Access** on macOS 27.2). If the macOS entry is on while Kidrah reports no access, remove the old entry and add Kidrah from Applications again. Then choose **Test in TextEdit**, click inside the practice document, and use **K → Type pending text** from the menu bar. For voice typing, click an editable text field in the destination app and say **“K, type this: hello.”** Kidrah enters the text without pressing Return. For generated drafts, review the draft and click **Insert in [app]**. Kidrah checks that the original field still has focus.
+
+## Character actions and spoken replies
+
 Right-click the floating character and choose **Take a nap** or **Show me a dance** to see the quilted futon or headphones on demand. Enable **Dance to music** in Settings for automatic beat reactions.
 
 **K’s Droid** is the default voice and plays original whistles with tiny captions, four words at a time. **Pebble**, **Pip**, and spoken voices are available under **Settings → Voice options**.
@@ -109,10 +131,6 @@ Casual phrases also work. Try **“K, break time”** to watch K lift a coffee m
 The microphone pauses while K speaks. Click K to stop the reply, then start your next request with **“K”**.
 
 K walks in on window and desktop Space changes. Turn off **Walk between windows** in **Settings** to keep him in place. Say **“K, come here”** to have him walk toward your pointer. For Chrome’s tab direction signal, stage and reload the latest Kidrah extension after building.
-
-Ask **“Continue this chat”** or click **Draft a reply** with recent messages and the recipient visible. K uses visible outgoing messages as a style reference and shows a draft. You decide whether to copy it or insert it and send it yourself.
-
-For direct typing into another app, enable **Allow external destinations** for the session, then open **Settings → Keyboard typing → Open Privacy & Security** and allow the installed Kidrah app under macOS **Accessibility** (called **Device Control and Data Access** on macOS 27.2). If the macOS entry is on while Kidrah reports no access, remove the old entry and add Kidrah from Applications again. Then choose **Test in TextEdit**, click inside the practice document, and use **K → Type pending text** from the menu bar. For voice typing, click an editable text field in the destination app and say **“K, type this: hello.”** Kidrah enters the text without pressing Return. For generated drafts, review the draft and click **Insert in [app]**. Kidrah checks that the original field still has focus.
 
 ## Use your profile
 

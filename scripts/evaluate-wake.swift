@@ -1,9 +1,20 @@
 import AVFoundation
 import Darwin
+import CoreAudio
 
 @main
 enum WakeEvaluation {
     static func main() async throws {
+        let headset = VoiceInput.Device(id: "bt", name: "Headset", object: 1, transport: kAudioDeviceTransportTypeBluetooth)
+        let mic = VoiceInput.Device(id: "mac", name: "Internal", object: 2, transport: kAudioDeviceTransportTypeBuiltIn)
+        let usb = VoiceInput.Device(id: "usb", name: "USB", object: 3, transport: kAudioDeviceTransportTypeUSB)
+        let devices = [headset, usb, mic]
+        precondition(VoiceInput.preferred("", devices: devices, defaultID: 1)?.id == "mac")
+        precondition(VoiceInput.preferred("", devices: devices, defaultID: 3)?.id == "usb")
+        precondition(VoiceInput.preferred("bt", devices: devices, defaultID: 2)?.id == "bt")
+        precondition(VoiceInput.preferred("gone", devices: [headset, usb], defaultID: 1)?.id == "usb")
+        precondition(VoiceInput.preferred("", devices: [headset], defaultID: 1) == nil)
+        print("PASS automatic mic routing avoids Bluetooth and honors explicit choices.")
         let cases: [(String, String?)] = [
             ("K", ""),
             ("Kay, how are you?", "how are you?"),
@@ -27,6 +38,9 @@ enum WakeEvaluation {
         let spokenCases: [(String, String?)] = [
             ("K, play music.", "play music."), ("Kay, pause.", "pause."),
             ("K open Finder", "open Finder"), ("  k. break time", "break time"),
+            ("K, OpenFinder", "Open Finder"), ("K, type OpenFinder", "type OpenFinder"),
+            ("K—open Finder", "open Finder"), ("Kay… pause", "pause"),
+            ("K-break time.", "break time."), ("K-pop playlist", nil), ("Kay’s notes", nil), ("K/12", nil),
             ("Play music.", nil), ("K", nil), ("Kay!", nil), ("Hey K, pause.", nil),
             ("Okay, pause.", nil), ("Hi Kay, open Finder.", nil), ("Kidrah, pause.", nil),
             ("Someone said K, pause.", nil), ("Kevin, play music.", nil)
@@ -77,6 +91,7 @@ enum WakeEvaluation {
         precondition(utterance.data == nil)
         check.append(buffer)
         precondition(utterance.data != nil)
+        precondition(!MicrophoneActivity.standby.capturesAudio)
         precondition(MicrophoneActivity.waiting.label == "Listening for K")
         precondition(MicrophoneActivity.heard.label == "Heard K")
         precondition(!MicrophoneActivity.paused.capturesAudio && !MicrophoneActivity.unavailable.capturesAudio)
@@ -105,9 +120,27 @@ enum WakeEvaluation {
         buffer.floatChannelData![0].update(repeating: 0, count: 320)
         for _ in 0..<8 { pauseSink.append(buffer) }
         precondition(draftWave.data != nil && finalWave.data == nil)
-        for _ in 0..<9 { pauseSink.append(buffer) }
+        for _ in 0..<16 { pauseSink.append(buffer) }
         precondition(finalWave.data == draftWave.data)
         print("PASS transcription can start during the final pause and reuse the identical audio.")
+        let click = CapturedAudio()
+        let noisy = UtteranceAudioSink(rate: rate) { click.data = $0 }
+        let large = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1600)!
+        large.frameLength = 1600
+        large.floatChannelData![0].update(repeating: 0, count: 1600)
+        large.floatChannelData![0][100] = 1
+        noisy.append(large)
+        for _ in 0..<30 { noisy.append(buffer) }
+        precondition(click.data == nil)
+        let joined = CapturedAudio()
+        let slow = UtteranceAudioSink(rate: rate, preview: { _, _, _ in }) { joined.data = $0 }
+        for (amplitude, frames) in [(Float(0.02), 12), (0, 20), (0.02, 14), (0, 25)] {
+            buffer.floatChannelData![0].update(repeating: amplitude, count: 320)
+            for _ in 0..<frames { slow.append(buffer) }
+        }
+        let expectedBytes = 44 + (46 * 320 + 2400) * 2
+        precondition(joined.data?.count == expectedBytes)
+        print("PASS isolated clicks are ignored and speech after a 400 ms pause replaces the draft.")
         let briefHold = PushToTalkAudio(rate: rate)
         for _ in 0..<5 { briefHold.append(buffer) }
         precondition(briefHold.finish() == nil)
@@ -202,8 +235,7 @@ enum WakeEvaluation {
             }
             let command = spokenWakeCommand(in: transcript).map(correctSpokenMusicVerb)
             if let expected {
-                precondition(command?.trimmingCharacters(in: .punctuationCharacters).lowercased().hasSuffix(expected) == true &&
-                             transcript.lowercased().components(separatedBy: expected).count == 2, "Unexpected transcript: \(transcript)")
+                precondition(command?.trimmingCharacters(in: .punctuationCharacters).lowercased() == expected, "Unexpected transcript: \(transcript)")
             } else {
                 precondition(command == nil, "False activation: \(transcript)")
             }

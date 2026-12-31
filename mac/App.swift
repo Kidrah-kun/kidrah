@@ -920,9 +920,10 @@ private struct BuddyView: View {
                 .pickerStyle(.menu)
                 Text("English · \(wake.speechEngineLabel)")
                     .font(.caption).foregroundStyle(dimText)
+                Toggle("Hold to talk only", isOn: Binding(get: { wake.holdOnly }, set: { wake.setHoldOnly($0) }))
                 Picker("Microphone", selection: Binding(get: { wake.microphoneID }, set: { wake.selectMicrophone($0) })) {
-                    Text("System default").tag("")
-                    ForEach(wake.availableMicrophones) { microphone in Text(microphone.name).tag(microphone.id) }
+                    Text("Automatic · Avoid Bluetooth").tag("")
+                    ForEach(wake.availableMicrophones) { microphone in Text(microphone.name + (microphone.bluetooth ? " · Call audio" : "")).tag(microphone.id) }
                     if !wake.microphoneID.isEmpty, !wake.availableMicrophones.contains(where: { $0.id == wake.microphoneID }) {
                         Text("Selected microphone unavailable").tag(wake.microphoneID)
                     }
@@ -936,7 +937,8 @@ private struct BuddyView: View {
                     Text("Last heard: \(heard)").font(.caption).foregroundStyle(dimText).lineLimit(2)
                 }
                 Button("Listen now", action: wake.listenNow)
-                Text("Say “K” and your request. If you pause after “K,” wait for “Heard K · speak now.”")
+                Text(wake.holdOnly ? "Hold Control–Option–K and say “K” followed by your request." :
+                     "Say “K” and your request. If you pause after “K,” wait for “Heard K · speak now.”")
                     .font(.caption).foregroundStyle(dimText)
                 if wake.needsMicrophonePermission {
                     Button("Open Microphone Settings", action: wake.openMicrophoneSettings)

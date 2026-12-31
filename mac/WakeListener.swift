@@ -1,5 +1,6 @@
 import AVFoundation
 import AppKit
+import Combine
 import OSLog
 
 private let wakeLog = Logger(subsystem: "dev.kidrah.local", category: "WakeListening")
@@ -20,10 +21,14 @@ enum SpokenWake: Equatable {
            text.count > 1, (first == "“" && last == "”" || first == "\"" && last == "\"") {
             text = String(text.dropFirst().dropLast())
         }
-        let pattern = #"(?i)^\s*(?:k|kay)\b[\s,.:!?-]*"#
+        let pattern = #"(?i)^\s*(?:k|kay)(?!-(?!(?:open|launch|play|pause|resume|scroll|break time|type|mute|unmute)\b)\w)(?=$|[\s,.:!?…–—-])[\s,.:!?…–—-]*"#
         guard let wake = text.range(of: pattern, options: .regularExpression) else { return nil }
         let command = text[wake.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
-        return command.isEmpty ? .name : .command(command)
+        // Whisper sometimes joins the verb and app name. Keep dictation untouched.
+        let request = command.replacingOccurrences(
+            of: #"(?i)^(open|launch)(finder|calculator|textedit|preview|safari|chrome|notes)(?=[.!?]*$)"#,
+            with: "$1 $2", options: .regularExpression)
+        return request.isEmpty ? .name : .command(request)
     }
 }
 
@@ -67,7 +72,7 @@ func isCompleteShortVoiceCommand(_ text: String) -> Bool {
 }
 
 enum MicrophoneActivity {
-    case off, starting, waiting, checking, heard, armed, missed, paused, unavailable, held
+    case off, starting, waiting, checking, heard, armed, missed, paused, unavailable, standby, held
 
     var label: String {
         switch self {
@@ -80,6 +85,7 @@ enum MicrophoneActivity {
         case .missed: "K wasn’t heard"
         case .paused: "Mic paused"
         case .unavailable: "Mic unavailable"
+        case .standby: "Hold ⌃⌥K to talk"
         case .held: "Listening · hold to talk"
         }
     }
@@ -102,7 +108,8 @@ final class WakeListener: ObservableObject {
     private var receiptTimer: Task<Void, Never>?
     private var turn = WakeTurn()
     var visibleMicrophoneActivity: MicrophoneActivity {
-        microphoneActivity == .waiting ? recentReceipt ?? .waiting : microphoneActivity
+        if microphoneActivity == .standby, recentReceipt == .missed { return .missed }
+        return microphoneActivity == .waiting ? recentReceipt ?? .waiting : microphoneActivity
     }
     var avatarIsListening: Bool {
         microphoneActivity == .heard || microphoneActivity == .held
@@ -117,6 +124,18 @@ final class WakeListener: ObservableObject {
     @Published private(set) var microphoneID = UserDefaults.standard.string(forKey: "kidrahMicrophoneID") ?? ""
     @Published private(set) var availableMicrophones: [VoiceInput.Device] = []
 
+    @Published private(set) var holdOnly = UserDefaults.standard.bool(forKey: "kidrahHoldOnly")
+
+    func setHoldOnly(_ value: Bool) {
+        guard value != holdOnly else { return }
+        holdOnly = value
+        UserDefaults.standard.set(value, forKey: "kidrahHoldOnly")
+        turn = WakeTurn()
+        receiptTimer?.cancel()
+        recentReceipt = nil
+        if enabled, !pausedForReply { startListening() }
+    }
+
     func refreshMicrophones() { availableMicrophones = VoiceInput.devices() }
 
     func selectMicrophone(_ id: String) {
@@ -126,23 +145,27 @@ final class WakeListener: ObservableObject {
         if enabled, !pausedForReply { startListening() }
     }
 
-    private func setInputDevice(_ node: AVAudioInputNode) {
-        if !microphoneID.isEmpty || changedInput {
-            let accepted = VoiceInput.select(microphoneID, on: node)
-            usingDefaultInput = !microphoneID.isEmpty && !accepted
-            if !accepted { _ = VoiceInput.select("", on: node) }
-            changedInput = !microphoneID.isEmpty
-        }
+    private var configurationObserver: AnyCancellable?
+
+    init() {
+        configurationObserver = NotificationCenter.default.publisher(for: .AVAudioEngineConfigurationChange, object: engine)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self, self.enabled, !self.pausedForReply, self.tappedEngine != nil,
+                      !self.engine.isRunning, self.finalRecognition == nil else { return }
+                self.clearAudio()
+                self.refreshMicrophones()
+                self.microphoneActivity = .starting
+                self.scheduleRestart()
+            }
     }
 
     private var finalRecognition: UUID?
     private var previewCandidate: String?
-    private var previewTaskID: UUID?
+    private var previewTask: Task<SpeechResult?, Never>?
     private var finalDraft: (wave: Data, task: Task<SpeechResult?, Never>)?
     private var previewLaunched = false
-    private var usingDefaultInput = false
     private var heldAudio: PushToTalkAudio?
-    private var changedInput = false
 
     @Published private(set) var speechEngine = SpeechEngine.restored(UserDefaults.standard.string(forKey: "wakeLanguageV2"))
 
@@ -208,12 +231,18 @@ final class WakeListener: ObservableObject {
         restart?.cancel()
         clearAudio()
         let input = engine.inputNode
-        setInputDevice(input)
+        guard (try? VoiceInput.select(microphoneID, on: input)) != nil else {
+            stop()
+            refreshMicrophones()
+            microphoneActivity = .unavailable
+            status = "Choose an available microphone and click Listen now."
+            return
+        }
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else {
-            status = "The microphone isn’t available."
+            stop()
+            status = "The microphone isn’t available. Choose a mic and click Listen now."
             microphoneActivity = .unavailable
-            scheduleRestart()
             return
         }
         let audio = PushToTalkAudio(rate: format.sampleRate)
@@ -226,19 +255,16 @@ final class WakeListener: ObservableObject {
             status = "Listening until you release the shortcut…"
             microphoneActivity = .held
         } catch {
-            clearAudio()
-            scheduleRestart()
+            stop()
+            microphoneActivity = .unavailable
+            status = "Couldn’t start the mic. Click Listen now to retry."
         }
     }
 
     func endPushToTalk() {
         guard let audio = heldAudio, let id = listeningID else { return }
         heldAudio = nil
-        if let tappedEngine {
-            tappedEngine.inputNode.removeTap(onBus: 0)
-            tappedEngine.stop()
-            self.tappedEngine = nil
-        }
+        stopCapture()
         guard let wave = audio.finish() else {
             clearAudio()
             scheduleRestart()
@@ -301,24 +327,34 @@ final class WakeListener: ObservableObject {
     }
 
     private func startListening() {
+        restart?.cancel()
+        if holdOnly {
+            clearAudio()
+            microphoneActivity = .standby
+            status = "Mic idle between requests"
+            return
+        }
         do {
-            try listen()
+            let device = try listen()
             microphoneActivity = .waiting
-            status = usingDefaultInput
-                ? "Selected mic unavailable · Using system default"
-                : "Listening for “K”"
+            if device.bluetooth {
+                status = "Bluetooth mic · Playback quality and volume may drop. Choose Automatic to avoid this."
+            } else {
+                status = !microphoneID.isEmpty && device.id != microphoneID
+                    ? "Selected mic unavailable · Using \(device.name)" : "Using \(device.name)"
+            }
         } catch {
             wakeLog.error("Wake audio engine could not start: \(error.localizedDescription, privacy: .public)")
             stop()
             microphoneActivity = .unavailable
-            status = "Microphone unavailable. Click Listen now to retry."
+            status = "No usable mic. Choose a microphone and click Listen now. Bluetooth mics require manual selection."
         }
     }
 
-    private func listen() throws {
+    private func listen() throws -> VoiceInput.Device {
         clearAudio()
         let input = engine.inputNode
-        setInputDevice(input)
+        let device = try VoiceInput.select(microphoneID, on: input)
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else {
             throw CocoaError(.featureUnsupported)
@@ -342,6 +378,7 @@ final class WakeListener: ObservableObject {
             Task { @MainActor in await self?.transcribe(wave, id: id) }
         }
         try startTap(engine, format: format, receive: audio.append)
+        return device
     }
 
     private func startTap(_ audioEngine: AVAudioEngine, format: AVAudioFormat,
@@ -354,15 +391,20 @@ final class WakeListener: ObservableObject {
 
     private func previewSpeech(_ wave: Data, id: UUID, endpoint: SpeechEndpoint, frame: Int, atPause: Bool) async {
         guard id == listeningID, finalRecognition == nil, !pausedForReply,
-              previewTaskID == nil, atPause || !previewLaunched else { return }
-        previewTaskID = id
-        defer { if previewTaskID == id { previewTaskID = nil } }
+              previewTask == nil, atPause || !previewLaunched else { return }
+        defer { if listeningID == id { previewTask = nil } }
         let engine = speechEngine
         let task = Task { await speech.preview(wave, engine: engine) }
+        previewTask = task
         if atPause { finalDraft = (wave, task) }
         guard let text = await task.value?.text, id == listeningID,
               finalRecognition == nil, !pausedForReply else { return }
-        let command = spokenWakeCommand(in: text) ?? (turn.includes(id) ? text : nil)
+        let command: String?
+        switch SpokenWake.match(text) {
+        case .command(let request): command = request
+        case .name: command = nil
+        case nil: command = turn.includes(id) ? text : nil
+        }
         if let command {
             microphoneActivity = .heard
             if isCompleteShortVoiceCommand(command) { endpoint.confirm(through: frame) }
@@ -378,6 +420,9 @@ final class WakeListener: ObservableObject {
     private func transcribe(_ wave: Data, id: UUID, manuallyCaptured: Bool = false) async {
         guard enabled, !pausedForReply, id == listeningID, finalRecognition == nil else { return }
         finalRecognition = id
+        stopCapture()
+        // Short utterances may end before the UI's speech indicator fires.
+        turn.begin(id)
         let addressedAtStart = turn.includes(id)
         if microphoneActivity != .heard { microphoneActivity = .checking }
         if manuallyCaptured { status = "Recognizing speech on-device…" }
@@ -405,6 +450,8 @@ final class WakeListener: ObservableObject {
             speechEngineLabel = result.engine
             wakeLog.info("On-device \(result.engine, privacy: .public) decode took \(milliseconds, privacy: .public) ms.")
             switch match {
+            case .name where holdOnly:
+                showReceipt(.heard, for: .seconds(1))
             case .name:
                 turn.arm()
                 showReceipt(.armed, for: .seconds(3))
@@ -477,10 +524,15 @@ final class WakeListener: ObservableObject {
         heldAudio = nil
         finalRecognition = nil
         previewCandidate = nil
-        previewTaskID = nil
+        previewTask?.cancel()
+        previewTask = nil
         finalDraft?.task.cancel()
         finalDraft = nil
         previewLaunched = false
+        stopCapture()
+    }
+
+    private func stopCapture() {
         if let tappedEngine {
             tappedEngine.inputNode.removeTap(onBus: 0)
             tappedEngine.stop()

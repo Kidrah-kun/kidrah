@@ -1,5 +1,6 @@
 import AVFoundation
 import Metal
+import Accelerate
 
 struct OfflineSpeech: Sendable {
     private let binary = ["/opt/homebrew/bin/whisper-cli", "/usr/local/bin/whisper-cli"]
@@ -214,13 +215,14 @@ final class OfflineSpeechGate: @unchecked Sendable {
 
 private enum MicrophoneSamples {
     static func channel(in buffer: AVAudioPCMBuffer) -> (UnsafeBufferPointer<Float>, Float)? {
-        guard let channels = buffer.floatChannelData, buffer.frameLength > 0 else { return nil }
+        guard buffer.stride == 1, let channels = buffer.floatChannelData, buffer.frameLength > 0 else { return nil }
         let count = Int(buffer.frameLength)
         var best = UnsafeBufferPointer(start: channels[0], count: count)
         var energy: Float = 0
         for index in 0..<min(Int(buffer.format.channelCount), 4) {
             let channel = UnsafeBufferPointer(start: channels[index], count: count)
-            let sum = channel.reduce(Float(0)) { $0 + $1 * $1 }
+            var sum: Float = 0
+            vDSP_svesq(channels[index], 1, &sum, vDSP_Length(count))
             if sum > energy {
                 best = channel
                 energy = sum
@@ -279,7 +281,7 @@ final class UtteranceAudioSink: @unchecked Sendable {
     private let firstPreviewFrames: Int
     private var lastPreview = 0
     private var previews = 0
-    private var previewedPause = false
+    private var pauseDraft: (frame: Int, wave: Data)?
     private var preRoll: [Float] = []
     private var samples: [Float] = []
     private var voiced = 0
@@ -299,7 +301,23 @@ final class UtteranceAudioSink: @unchecked Sendable {
     }
 
     func append(_ buffer: AVAudioPCMBuffer) {
-        guard !sent, let (chunk, rms) = MicrophoneSamples.channel(in: buffer) else { return }
+        guard !sent, let (channel, level) = MicrophoneSamples.channel(in: buffer) else { return }
+        // Tap buffer sizes vary by device. Keep a single click from counting as a whole syllable.
+        let block = max(1, Int(rate * 0.02))
+        if channel.count <= block {
+            append(channel, rms: level)
+            return
+        }
+        for start in stride(from: 0, to: channel.count, by: block) {
+            let chunk = UnsafeBufferPointer(rebasing: channel[start..<min(start + block, channel.count)])
+            var rms: Float = 0
+            vDSP_rmsqv(chunk.baseAddress!, 1, &rms, vDSP_Length(chunk.count))
+            append(chunk, rms: rms)
+            if sent { return }
+        }
+    }
+
+    private func append(_ chunk: UnsafeBufferPointer<Float>, rms: Float) {
         let threshold = max(0.0017, min(0.009, floor * (samples.isEmpty ? 2.0 : 1.45)))
         let isVoiced = rms > threshold
         if samples.isEmpty && !isVoiced {
@@ -329,20 +347,21 @@ final class UtteranceAudioSink: @unchecked Sendable {
             && lastVoicedFrame - lastPreview >= Int(rate * 0.46)
         // A short request may end before the first mid-sentence preview.
         let tailFrames = Int(rate * 0.15)
-        let firstPause = !previewedPause && !isVoiced && voiced >= Int(rate * 0.20)
+        let firstPause = pauseDraft == nil && !isVoiced && voiced >= Int(rate * 0.20)
             && silence >= tailFrames
         if let preview, previews < 6, midSpeech || firstPause {
-            previewedPause = previewedPause || firstPause
             lastPreview = lastVoicedFrame
             previews += 1
             // An end-of-sentence preview uses the same padding as the final capture.
             let window = firstPause ? samples.prefix(lastVoicedFrame + tailFrames) : samples[...]
-            preview(Self.wave(window, rate: rate), lastVoicedFrame, firstPause)
+            let wave = Self.wave(window, rate: rate)
+            if firstPause { pauseDraft = (lastVoicedFrame, wave) }
+            preview(wave, lastVoicedFrame, firstPause)
         }
         let complete = silence >= Int(rate * 0.25)
             && endpoint?.covers(lastVoicedFrame: lastVoicedFrame, tolerance: Int(rate * 0.06)) == true
-        let pause = complete || voiced < Int(rate * 0.18) ? 0.25 :
-            samples.count < Int(rate * 3.2) ? 0.33 : 0.51
+        let pause = complete ? 0.25 :
+            samples.count < Int(rate * 3.2) ? 0.46 : 0.55
         guard silence >= Int(rate * pause) || samples.count >= Int(rate * 15) else { return }
         guard voiced >= Int(rate * 0.075) else {
             samples.removeAll(keepingCapacity: true)
@@ -351,13 +370,18 @@ final class UtteranceAudioSink: @unchecked Sendable {
             return
         }
         sent = true
-        emit(Self.wave(samples.prefix(lastVoicedFrame + tailFrames), rate: rate))
+        if let pauseDraft, pauseDraft.frame == lastVoicedFrame {
+            emit(pauseDraft.wave)
+        } else {
+            emit(Self.wave(samples.prefix(lastVoicedFrame + tailFrames), rate: rate))
+        }
     }
 
     fileprivate static func wave<C: RandomAccessCollection>(_ samples: C, rate: Double) -> Data where C.Index == Int, C.Element == Float {
         let outputRate = 16_000
         let count = Int(Double(samples.count) * Double(outputRate) / rate)
-        var wave = Data("RIFF".utf8)
+        var wave = Data(capacity: 44 + count * 2)
+        wave.append(contentsOf: "RIFF".utf8)
         func write<T: FixedWidthInteger>(_ value: T) {
             var little = value.littleEndian
             withUnsafeBytes(of: &little) { wave.append(contentsOf: $0) }
@@ -376,12 +400,14 @@ final class UtteranceAudioSink: @unchecked Sendable {
         let step = rate / Double(outputRate)
         let peak = samples.reduce(Float(0)) { max($0, abs($1)) }
         let gain: Float = peak > 0 ? min(4, max(1, 0.25 / peak)) : 1
+        var pcm = [Int16](repeating: 0, count: count)
         for index in 0..<count {
             let start = min(samples.count - 1, Int(Double(index) * step))
             let end = min(samples.count, max(start + 1, Int(Double(index + 1) * step)))
             let value = samples[start..<end].reduce(0, +) / Float(end - start)
-            write(Int16(max(-1, min(1, value * gain)) * 32767))
+            pcm[index] = Int16(max(-1, min(1, value * gain)) * 32767).littleEndian
         }
+        pcm.withUnsafeBytes { wave.append(contentsOf: $0) }
         return wave
     }
 }

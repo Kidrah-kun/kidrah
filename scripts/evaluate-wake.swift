@@ -62,6 +62,11 @@ enum WakeEvaluation {
         print("PASS spoken parser: \(spokenCases.count) transcripts, p95 \(durations.sorted()[durations.count * 95 / 100 - 1] / 1000) µs (excluding audio and transcription)")
         print("PASS commands require a leading K, including after earlier accepted commands.")
         precondition(SpokenWake.match("K.") == .name)
+        precondition(SpokenWake.match("== K ==") == .name)
+        precondition(SpokenWake.match("== Kay ==") == .name)
+        precondition(SpokenWake.match("== Okay ==") == nil)
+        precondition(SpokenWake.match("== K, open Finder ==") == nil)
+        precondition(SpokenWake.match("== K == open Finder") == nil)
         precondition(SpokenWake.match("“Kay, break time”") == .command("break time"))
         precondition(SpokenWake.match("Okay.") == nil)
         var turn = WakeTurn()
@@ -150,7 +155,8 @@ enum WakeEvaluation {
             buffer.floatChannelData![0].update(repeating: amplitude, count: 320)
             for _ in 0..<frames { slow.append(buffer) }
         }
-        let expectedBytes = 44 + (46 * 320 + 2400) * 2
+        let expectedBytes = 44 + (3840 + 46 * 320 + 2400) * 2
+        precondition(joined.data?.dropFirst(44).prefix(3840 * 2).allSatisfy { $0 == 0 } == true)
         precondition(joined.data?.count == expectedBytes)
         print("PASS isolated clicks are ignored and speech after a 400 ms pause replaces the draft.")
         let briefHold = PushToTalkAudio(rate: rate)

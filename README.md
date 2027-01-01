@@ -6,7 +6,7 @@
 
 [Architecture and decisions](docs/showcase/engineering.md) · [Releases](https://github.com/Kidrah-kun/kidrah/releases)
 
-[60-second command guide](https://github.com/Kidrah-kun/kidrah/releases/download/v0.3.1/Kidrah-guide.mp4) · [Build on macOS](https://github.com/Kidrah-kun/kidrah/releases/tag/v0.3.1)
+[60-second command guide](https://github.com/Kidrah-kun/kidrah/releases/download/v0.3.1/Kidrah-guide.mp4) · [Build on macOS](https://github.com/Kidrah-kun/kidrah/releases/latest)
 
 <details><summary>Preview voice controls and character poses</summary>
 
@@ -169,3 +169,5 @@ Turn off **Use recent chat as context** to omit prior messages from model reques
 Add pure offline responses in LocalResponseSkills in mac/QuickTools.swift and test both matching and nonmatching dictation in scripts/evaluate-quick-tools.swift. Commands that perform actions should stay in their permission-aware routers.
 
 The local evaluation matched 25 of 25 spoken transcript fixtures, with 11 µs p95 over 1,000 parser calls on the development Mac. This excludes microphone capture and recognition. Run npm run test:mac to repeat. A real-room speech accuracy study is still needed.
+
+For a local audio regression check, run `npm run test:mac` and then `bash scripts/test-offline-clips.sh` with the offline Whisper and Silero models, ffmpeg and macOS Samantha installed. It generates six synthetic clips in a temporary directory. It tests a standalone wake word, two commands and three non-commands. This measures recognition on generated speech only. It never opens a microphone or executes the requested actions.

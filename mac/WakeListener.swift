@@ -21,6 +21,11 @@ enum SpokenWake: Equatable {
            text.count > 1, (first == "“" && last == "”" || first == "\"" && last == "\"") {
             text = String(text.dropFirst().dropLast())
         }
+        // Whisper can decorate a standalone name as a heading. Never strip markup from commands.
+        if text.hasPrefix("=="), text.hasSuffix("=="), text.count >= 5 {
+            let name = text.dropFirst(2).dropLast(2).trimmingCharacters(in: .whitespaces).lowercased()
+            if name == "k" || name == "kay" { return .name }
+        }
         let pattern = #"(?i)^\s*(?:k|kay)(?!-(?!(?:open|launch|play|pause|resume|scroll|break time|type|mute|unmute)\b)\w)(?=$|[\s,.:!?…–—-])[\s,.:!?…–—-]*"#
         guard let wake = text.range(of: pattern, options: .regularExpression) else { return nil }
         let command = text[wake.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)

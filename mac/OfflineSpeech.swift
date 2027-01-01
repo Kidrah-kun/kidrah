@@ -283,6 +283,7 @@ final class UtteranceAudioSink: @unchecked Sendable {
     private var previews = 0
     private var pauseDraft: (frame: Int, wave: Data)?
     private var preRoll: [Float] = []
+    private var leadingPadding = 0
     private var samples: [Float] = []
     private var voiced = 0
     private var silence = 0
@@ -328,7 +329,11 @@ final class UtteranceAudioSink: @unchecked Sendable {
             return
         }
         if samples.isEmpty {
-            samples = preRoll
+            // If speech begins as capture starts, give the decoder the same lead-in
+            // as an already running microphone without waiting for more input.
+            leadingPadding = max(0, Int(rate * 0.24) - preRoll.count)
+            samples = Array(repeating: 0, count: leadingPadding)
+            samples.append(contentsOf: preRoll)
             preRoll.removeAll(keepingCapacity: true)
         }
         samples.append(contentsOf: chunk)
@@ -342,7 +347,8 @@ final class UtteranceAudioSink: @unchecked Sendable {
         } else {
             silence += chunk.count
         }
-        let lastVoicedFrame = samples.count - silence
+        let capturedFrames = samples.count - leadingPadding
+        let lastVoicedFrame = capturedFrames - silence
         let midSpeech = isVoiced && voiced >= firstPreviewFrames
             && lastVoicedFrame - lastPreview >= Int(rate * 0.46)
         // A short request may end before the first mid-sentence preview.
@@ -353,7 +359,7 @@ final class UtteranceAudioSink: @unchecked Sendable {
             lastPreview = lastVoicedFrame
             previews += 1
             // An end-of-sentence preview uses the same padding as the final capture.
-            let window = firstPause ? samples.prefix(lastVoicedFrame + tailFrames) : samples[...]
+            let window = firstPause ? samples.prefix(leadingPadding + lastVoicedFrame + tailFrames) : samples[...]
             let wave = Self.wave(window, rate: rate)
             if firstPause { pauseDraft = (lastVoicedFrame, wave) }
             preview(wave, lastVoicedFrame, firstPause)
@@ -361,8 +367,8 @@ final class UtteranceAudioSink: @unchecked Sendable {
         let complete = silence >= Int(rate * 0.25)
             && endpoint?.covers(lastVoicedFrame: lastVoicedFrame, tolerance: Int(rate * 0.06)) == true
         let pause = complete ? 0.25 :
-            samples.count < Int(rate * 3.2) ? 0.46 : 0.55
-        guard silence >= Int(rate * pause) || samples.count >= Int(rate * 15) else { return }
+            capturedFrames < Int(rate * 3.2) ? 0.46 : 0.55
+        guard silence >= Int(rate * pause) || capturedFrames >= Int(rate * 15) else { return }
         guard voiced >= Int(rate * 0.075) else {
             samples.removeAll(keepingCapacity: true)
             voiced = 0
@@ -373,7 +379,7 @@ final class UtteranceAudioSink: @unchecked Sendable {
         if let pauseDraft, pauseDraft.frame == lastVoicedFrame {
             emit(pauseDraft.wave)
         } else {
-            emit(Self.wave(samples.prefix(lastVoicedFrame + tailFrames), rate: rate))
+            emit(Self.wave(samples.prefix(leadingPadding + lastVoicedFrame + tailFrames), rate: rate))
         }
     }
 

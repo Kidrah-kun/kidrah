@@ -30,7 +30,7 @@ printf '%s' "$PWD" > "$bundle/Contents/Resources/WorkspacePath.txt"
 whisper_build_object="$stage/WhisperBridge.o"
 source scripts/whisper-build-flags.sh
 CLANG_MODULE_CACHE_PATH="$module_cache" swiftc -O -module-cache-path "$module_cache" \
-  -target "$(uname -m)-apple-macos15.0" -swift-version 6 -parse-as-library -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "$bundle/Contents/Info.plist" -o "$bundle/Contents/MacOS/Kidrah" mac/*.swift "${whisper_flags[@]}"
+  -target "$(uname -m)-apple-macos15.0" -swift-version 6 -parse-as-library -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "$bundle/Contents/Info.plist" -o "$bundle/Contents/MacOS/Kidrah" mac/*.swift ${whisper_flags[@]+"${whisper_flags[@]}"}
 codesign --force --sign "${KIDRAH_SIGNING_IDENTITY:--}" "$bundle"
 ditto --noextattr "$bundle" .build/Kidrah.app
 if xattr -p com.apple.FinderInfo .build/Kidrah.app >/dev/null 2>&1; then

@@ -8,7 +8,7 @@ export CLANG_MODULE_CACHE_PATH="$module_cache"
 swift_flags=(-swift-version 6 -parse-as-library -module-cache-path "$module_cache")
 whisper_build_object="$PWD/.build/WhisperBridge-test.o"
 source scripts/whisper-build-flags.sh
-swiftc "${swift_flags[@]}" -o .build/evaluate-wake mac/WakeListener.swift mac/EnglishSpeech.swift mac/OfflineSpeech.swift mac/ParakeetSpeech.swift mac/VoiceInput.swift mac/KidrahWorkspace.swift scripts/evaluate-wake.swift "${whisper_flags[@]}"
+swiftc "${swift_flags[@]}" -o .build/evaluate-wake mac/WakeListener.swift mac/EnglishSpeech.swift mac/OfflineSpeech.swift mac/ParakeetSpeech.swift mac/VoiceInput.swift mac/KidrahWorkspace.swift scripts/evaluate-wake.swift ${whisper_flags[@]+"${whisper_flags[@]}"}
 .build/evaluate-wake
 swiftc "${swift_flags[@]}" -o .build/evaluate-edit-shortcuts mac/BuddyPanel.swift scripts/evaluate-edit-shortcuts.swift
 .build/evaluate-edit-shortcuts

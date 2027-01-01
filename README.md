@@ -6,7 +6,7 @@
 
 [Architecture and decisions](docs/showcase/engineering.md) · [Releases](https://github.com/Kidrah-kun/kidrah/releases)
 
-[60-second command guide](https://github.com/Kidrah-kun/kidrah/releases/download/v0.3.0/Kidrah-guide.mp4) · [Build on macOS](https://github.com/Kidrah-kun/kidrah/releases/tag/v0.3.0)
+[60-second command guide](https://github.com/Kidrah-kun/kidrah/releases/download/v0.3.1/Kidrah-guide.mp4) · [Build on macOS](https://github.com/Kidrah-kun/kidrah/releases/tag/v0.3.1)
 
 <details><summary>Preview voice controls and character poses</summary>
 

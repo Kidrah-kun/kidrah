@@ -36,6 +36,8 @@ enum WakeEvaluation {
         }
         print("PASS wake-name parser (\(cases.count) cases)")
         let spokenCases: [(String, String?)] = [
+            ("K, openCalendar", "open Calendar"), ("K, type openCalendar", "type openCalendar"),
+            ("Kay, launchDictionary.", "launch Dictionary."), ("K, openMailbox", "openMailbox"),
             ("K, play music.", "play music."), ("Kay, pause.", "pause."),
             ("K open Finder", "open Finder"), ("  k. break time", "break time"),
             ("K, OpenFinder", "Open Finder"), ("K, type OpenFinder", "type OpenFinder"),
@@ -48,6 +50,16 @@ enum WakeEvaluation {
         for (transcript, expected) in spokenCases {
             precondition(spokenWakeCommand(in: transcript) == expected, "Unexpected spoken wake match for \(transcript)")
         }
+        var durations = [UInt64]()
+        for _ in 0..<40 {
+            for (input, expected) in spokenCases {
+                let start = DispatchTime.now().uptimeNanoseconds
+                let result = spokenWakeCommand(in: input)
+                durations.append(DispatchTime.now().uptimeNanoseconds - start)
+                precondition(result == expected)
+            }
+        }
+        print("PASS spoken parser: \(spokenCases.count) transcripts, p95 \(durations.sorted()[durations.count * 95 / 100 - 1] / 1000) µs (excluding audio and transcription)")
         print("PASS commands require a leading K, including after earlier accepted commands.")
         precondition(SpokenWake.match("K.") == .name)
         precondition(SpokenWake.match("“Kay, break time”") == .command("break time"))

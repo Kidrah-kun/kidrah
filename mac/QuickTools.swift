@@ -156,3 +156,25 @@ final class QuickTools: ObservableObject {
             .joined(separator: " and ")
     }
 }
+
+// Pure, local responses only. Keep actions that require approval in their own routers.
+enum LocalResponseSkills {
+    static let handlers: [@Sendable (String, Date) -> String?] = [
+        { request, now in
+            guard ["what time is it", "current time", "tell me the time"].contains(request) else { return nil }
+            return now.formatted(date: .omitted, time: .shortened)
+        },
+        { request, now in
+            guard ["what day is it", "today's date", "what is today's date"].contains(request) else { return nil }
+            return now.formatted(date: .complete, time: .omitted)
+        }
+    ]
+
+    static func reply(_ input: String, now: Date = .now) -> String? {
+        let text = input.lowercased().trimmingCharacters(in: .punctuationCharacters.union(.whitespacesAndNewlines))
+        for handler in handlers {
+            if let result = handler(text, now) { return result }
+        }
+        return nil
+    }
+}

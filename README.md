@@ -1,4 +1,18 @@
+![Project banner](docs/showcase/banner.svg)
+
+[![Project checks](https://github.com/Kidrah-kun/kidrah/actions/workflows/checks.yml/badge.svg)](https://github.com/Kidrah-kun/kidrah/actions/workflows/checks.yml)
+
 # Kidrah
+
+[Architecture and decisions](docs/showcase/engineering.md) · [Releases](https://github.com/Kidrah-kun/kidrah/releases)
+
+[60-second command guide](https://github.com/Kidrah-kun/kidrah/releases/download/v0.3.0/Kidrah-guide.mp4) · [Build on macOS](https://github.com/Kidrah-kun/kidrah/releases/tag/v0.3.0)
+
+<details><summary>Preview voice controls and character poses</summary>
+
+![Command guide with native character poses](docs/showcase/tour.gif)
+
+</details>
 
 A macOS desktop companion with on-device speech recognition, a 3D character and a Chrome extension for assisted form filling. Speak a request or type it in the panel, then inspect the actions Kidrah took.
 
@@ -147,3 +161,11 @@ The loop is inspect, map, fill, verify, and inspect again. It reports missing or
 With the model downloaded and Kidrah stopped, run `npm run test:live` (or `npm run test:live -- --with-vision` with Qwen3-VL installed) to check five commands against local Qwen and run the sample form through the command router, local bridge, and headless Chrome. The lightweight classifier is the model trained from project data. Qwen is a pretrained model used for command interpretation. Direct email sending remains outside the current integration.
 
 Run `npm run test:mac` to check the wake-name parser and companion dialogue rules and render a preview of the character expressions. Use `npm run test:mac -- --audio` to verify speech synthesis on a Mac with an installed English voice.
+
+## Conversation controls in 0.3.0
+
+Turn off **Use recent chat as context** to omit prior messages from model requests. The latest exchange stays visible. **Clear chat and draft** clears panel history and pending typing. Saved notes, checklists, current activity and microphone status are separate. Hold Control–Option–K while listening to interrupt speech before recording a new request.
+
+Add pure offline responses in LocalResponseSkills in mac/QuickTools.swift and test both matching and nonmatching dictation in scripts/evaluate-quick-tools.swift. Commands that perform actions should stay in their permission-aware routers.
+
+The local evaluation matched 25 of 25 spoken transcript fixtures, with 11 µs p95 over 1,000 parser calls on the development Mac. This excludes microphone capture and recognition. Run npm run test:mac to repeat. A real-room speech accuracy study is still needed.

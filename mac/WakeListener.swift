@@ -26,7 +26,7 @@ enum SpokenWake: Equatable {
         let command = text[wake.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
         // Whisper sometimes joins the verb and app name. Keep dictation untouched.
         let request = command.replacingOccurrences(
-            of: #"(?i)^(open|launch)(finder|calculator|textedit|preview|safari|chrome|notes)(?=[.!?]*$)"#,
+            of: #"(?i)^(open|launch)(finder|calculator|textedit|preview|safari|chrome|notes|dictionary|terminal|calendar|mail|reminders)(?=[.!?]*$)"#,
             with: "$1 $2", options: .regularExpression)
         return request.isEmpty ? .name : .command(request)
     }
@@ -63,7 +63,7 @@ func correctSpokenMusicVerb(_ command: String) -> String {
 
 func isCompleteShortVoiceCommand(_ text: String) -> Bool {
     let command = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
-    if ["pause", "pause music", "resume", "unpause", "unpause music", "next track", "previous track", "mute", "unmute",
+    if ["what time is it", "what day is it", "pause", "pause music", "resume", "unpause", "unpause music", "next track", "previous track", "mute", "unmute",
         "break time", "coffee break", "take a nap", "come here", "go to the top", "go to the bottom"].contains(command) {
         return true
     }

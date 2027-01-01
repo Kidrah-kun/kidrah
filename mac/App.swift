@@ -41,6 +41,17 @@ private final class BuddyModel: ObservableObject {
     }
     @Published var typedCommand = ""
     @Published private(set) var conversation: [ChatMessage] = []
+    @Published var useHistory = !UserDefaults.standard.bool(forKey: "kidrahPrivateChat") {
+        didSet {
+            UserDefaults.standard.set(!useHistory, forKey: "kidrahPrivateChat")
+            if !useHistory { clearConversation() }
+        }
+    }
+    func clearConversation() {
+        conversation.removeAll()
+        pendingTyping = nil
+        typedCommand = ""
+    }
     @Published var editingSite = UserDefaults.standard.bool(forKey: "kidrahUseAnotherSite") {
         didSet {
             UserDefaults.standard.set(editingSite, forKey: "kidrahUseAnotherSite")
@@ -163,6 +174,11 @@ private final class BuddyModel: ObservableObject {
             return
         }
         if let value {
+            if let reply = LocalResponseSkills.reply(value) {
+                if command == typedCommand { typedCommand = "" }
+                addReply(reply, to: value)
+                return
+            }
             let style = value.lowercased().trimmingCharacters(in: .punctuationCharacters.union(.whitespacesAndNewlines))
             if ["unhinged mode", "enable unhinged mode", "turn on unhinged mode",
                 "normal mode", "disable unhinged mode", "turn off unhinged mode"].contains(style) {
@@ -225,7 +241,7 @@ private final class BuddyModel: ObservableObject {
         do {
             let data = try JSONEncoder().encode(QueueRequest(mode: mode, site: site, command: value,
                                                              spoken: spoken, useCurrentTab: !localOnly, localOnly: localOnly,
-                                                             history: Array(conversation.suffix(8))))
+                                                             history: useHistory ? Array(conversation.suffix(8)) : []))
             let updated = try await request(mode == nil ? "command" : "queue", data: data)
             if updated.stage == "desktop", let value, let selection = updated.desktopCommand,
                let action = DesktopCommand.modelSelection(selection) {
@@ -419,6 +435,7 @@ private final class BuddyModel: ObservableObject {
     func discardDraft() { pendingTyping = nil }
 
     private func addReply(_ message: String, to input: String) {
+        if !useHistory { conversation.removeAll() }
         conversation.append(ChatMessage(role: "user", content: input))
         conversation.append(ChatMessage(role: "assistant", content: message))
         if conversation.count > 40 { conversation.removeFirst(conversation.count - 40) }
@@ -936,7 +953,12 @@ private struct BuddyView: View {
                 if let heard = wake.lastHeard {
                     Text("Last heard: \(heard)").font(.caption).foregroundStyle(dimText).lineLimit(2)
                 }
-                Button("Listen now", action: wake.listenNow)
+                Button("Listen now") { voice.stop(); wake.listenNow() }
+                Toggle("Use recent chat as context", isOn: $model.useHistory)
+                Text("Off keeps only the latest exchange on screen. Saved notes and checklists are separate.")
+                    .font(.caption).foregroundStyle(dimText)
+                Button("Clear chat and draft") { voice.stop(); model.clearConversation() }
+                    .disabled(model.submitting)
                 Text(wake.holdOnly ? "Hold Control–Option–K and say “K” followed by your request." :
                      "Say “K” and your request. If you pause after “K,” wait for “Heard K · speak now.”")
                     .font(.caption).foregroundStyle(dimText)
@@ -1453,7 +1475,7 @@ private final class BuddyApp: NSObject, NSApplicationDelegate, NSWindowDelegate,
             Task { @MainActor in
                 if identifier == 1, pressed { buddy.listenFromMenu() }
                 if identifier == 2 {
-                    if pressed { buddy.wake.beginPushToTalk() }
+                    if pressed { buddy.voice.stop(); buddy.wake.beginPushToTalk() }
                     else { buddy.wake.endPushToTalk() }
                 }
             }
@@ -1470,6 +1492,7 @@ private final class BuddyApp: NSObject, NSApplicationDelegate, NSWindowDelegate,
     @objc private func openFromMenu() { showPanel() }
     @objc private func showFromMenu() { showCharacter() }
     @objc private func listenFromMenu() {
+        voice.stop()
         wake.listenNow()
         voice.signalWake(standalone: true)
     }

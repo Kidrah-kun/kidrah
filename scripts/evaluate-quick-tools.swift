@@ -4,6 +4,9 @@ import Foundation
 enum QuickToolsEvaluation {
     @MainActor
     static func main() async throws {
+        precondition(LocalResponseSkills.reply("What time is it?") != nil)
+        precondition(LocalResponseSkills.reply("What day is it?") != nil)
+        precondition(LocalResponseSkills.reply("Type what day is it") == nil)
         precondition(ScreenCommand.parse("Who am I messaging?") == .inspect)
         precondition(ScreenCommand.parse("Kisse baat ho rahi hai?") == nil)
         precondition(ScreenCommand.parse("Continue chatting with the person I am chatting with") == .draft)
